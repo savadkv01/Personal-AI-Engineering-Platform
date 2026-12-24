@@ -48,6 +48,6 @@ tools:
   test.run:     { enabled: true,  risk: med,  approval: required,   # fixed argv, no shell
                   command: [python, -m, pytest, -q, --no-header, -p, no:cacheprovider],
                   timeout_s: 300 }
-  shell:        { enabled: false, risk: high }   # opt-in per persona AND here (M10 hardening)
+  shell:        { enabled: false, risk: high }   # opt-in per persona AND here; stays off in v1 (ADR 0014)
   container:    { enabled: false, risk: high }   # DevOps only, future
   web.fetch:    { enabled: false, risk: high }   # offline-first: off

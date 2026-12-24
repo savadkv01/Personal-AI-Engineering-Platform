@@ -2,7 +2,7 @@
 
 > An enterprise-grade, open-source, offline-first Personal AI Engineering Platform that runs primarily on a local laptop and evolves into a personal AI operating system.
 
-[![Status](https://img.shields.io/badge/status-M9%20implemented-blue)]()
+[![Status](https://img.shields.io/badge/version-1.0.0-blue)]()
 [![Phases](https://img.shields.io/badge/phases-10%2F12%20drafted-blue)]()
 [![CI](https://github.com/savadkv01/Personal-AI-Engineering-Platform/actions/workflows/ci.yml/badge.svg)](https://github.com/savadkv01/Personal-AI-Engineering-Platform/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-TBD-lightgrey)]()
@@ -82,7 +82,7 @@ Personal-AI-Engineering-Platform/
 ├── implementation/       # Milestone specs, validation, rollback plans (M0..M10)
 ├── docker/               # Compose files and container definitions; monitoring/ = M9 configs
 ├── config/               # Model registry and platform configuration
-├── scripts/              # Bootstrap and model-pull helper scripts
+├── scripts/              # Bootstrap, backup/restore and CLI entry points
 ├── memory/               # Memory service (M5): migrations + Python package
 ├── agents/               # Agent runtime (M6): LangGraph orchestrator, YAML personas, tool policy
 ├── integration/mcp/      # MCP servers for VS Code clients (M7) and local UI (M8)
@@ -148,6 +148,7 @@ Key decisions are recorded in [docs/adr/](docs/adr/):
 | [0011](docs/adr/0011-delivery-milestones.md) | Delivery milestones (M0–M10) |
 | [0012](docs/adr/0012-local-chat-ui.md) | Local chat UI and tool bridge |
 | [0013](docs/adr/0013-observability-stack.md) | Observability stack and trace backend |
+| [0014](docs/adr/0014-v1-release-baseline.md) | v1 release baseline and container hardening |
 | [0100](docs/adr/0100-gpu-and-reuse-strategy.md) | GPU acceleration & multi-workspace reuse |
 
 ---
@@ -172,9 +173,18 @@ reversible milestones (M0–M10) with per-milestone specs in
 | [M7 — VS Code integration](implementation/M7-vscode-integration.md) | 🟡 Implemented; Continue/Cline UI validation pending — [setup](docs/setup/07-vscode-integration.md) · [MCP servers](integration/mcp/) · [workspace template](templates/workspace/) |
 | [M8 — User interface](implementation/M8-ui.md) | ✅ Complete — Open WebUI on loopback with PAIEP tools; agent changes approved via CLI — [setup](docs/setup/08-ui.md) |
 | [M9 — Observability](implementation/M9-observability.md) | ✅ Complete (2026-12-24) — optional Grafana stack: traces, logs, metrics, alerts — [setup](docs/setup/09-observability.md) |
-| [M10 — Hardening & release](implementation/M10-hardening-release.md) | ⏳ Planned — starts only after explicit approval |
+| [M10 — Hardening & release](implementation/M10-hardening-release.md) | ✅ Complete (2026-12-24) — **v1.0.0** — [setup](docs/setup/10-hardening-release.md) · [release notes](docs/RELEASE.md) |
 
-Phases 11–12 and M10 do not start automatically.
+Phases 11–12 do not start automatically.
+
+### Quick start
+
+```bash
+scripts/bootstrap.sh     # needs Docker; downloads about 6 GB of models the first time
+```
+
+Details, backup and security: [docs/setup/10-hardening-release.md](docs/setup/10-hardening-release.md).
+Updating and release notes: [docs/RELEASE.md](docs/RELEASE.md).
 
 ### Development checks
 

@@ -1,16 +1,33 @@
-# PAIEP — Base Compose stack (M0 baseline)
+# PAIEP — Compose stack
 # ---------------------------------------------------------------------------
-# Reproducible container foundation every later milestone builds on.
-# Nothing AI-specific is defined here yet (see implementation/M0-baseline.md).
+# First start and updates: scripts/bootstrap.sh (creates secrets, prepares volume ownership).
 #
 # Topology (ADR 0005): two-network split
 #   - edge    : only host-facing services attach; published on 127.0.0.1 only.
 #   - backend : internal-only; data/compute services (added M1+) live here.
 # Services are gated behind Compose *profiles* so each milestone/hardware
 # profile enables only what it needs.
+#
+# Hardening (M10, ADR 0014): every container drops all capabilities, cannot gain privileges,
+# runs as non-root on a read-only root filesystem, and has memory + PID limits. Exceptions are
+# commented where they occur. Secrets come from docker/.env only and have no defaults.
 # ---------------------------------------------------------------------------
 
 name: ${COMPOSE_PROJECT_NAME:-paiep}
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  pids_limit: 512
+
+# Python services (shared image). PAIEP_UID owns the paiep_memory volume and, on Linux, should be
+# your own user id so agents can write approved changes to the mounted workspace.
+x-python: &python
+  <<: *hardened
+  user: "${PAIEP_UID:-1000}:${PAIEP_GID:-1000}"
+  tmpfs: ["/tmp:mode=1777"]
+  mem_limit: 2g
 
 # --- Networks (ADR 0005 / ADR 0006: loopback-only host surface) ------------
 networks:
@@ -23,7 +40,6 @@ networks:
     internal: true # not reachable from host or LAN
 
 # --- Named volumes (Phase 05 §3): all persistent state lives here ----------
-# Empty at M0. Populated later: models=M1, vectors=M2/M3, db+memory=M5, kb=M3.
 volumes:
   paiep_models:
     name: ${COMPOSE_PROJECT_NAME:-paiep}_models
@@ -53,27 +69,58 @@ volumes:
 
 services:
   # -------------------------------------------------------------------------
+  # volume-init — gives each named volume to the non-root user that writes to it. [M10]
+  # Run by scripts/bootstrap.sh and scripts/restore.sh; idempotent. Root, but with no network
+  # and only the capabilities needed to look into directories and change owners.
+  # -------------------------------------------------------------------------
+  volume-init:
+    <<: *hardened
+    image: ${GATEWAY_IMAGE:-nginx:1.30.9-alpine}
+    profiles: ["init"]
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    mem_limit: 128m
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        own() { find "/v/$$1" ! -user "$$2" -exec chown -h "$$2:$$3" {} +; }
+        own models 1000 1000
+        own vectors 1000 1000
+        own db 70 70
+        own memory "$$APP_UID" "$$APP_GID"
+        own logs 101 101
+        own otel 10001 10001
+        own ui 1000 1000
+    environment:
+      - APP_UID=${PAIEP_UID:-1000}
+      - APP_GID=${PAIEP_GID:-1000}
+    volumes:
+      - paiep_models:/v/models
+      - paiep_vectors:/v/vectors
+      - paiep_db:/v/db
+      - paiep_memory:/v/memory
+      - paiep_logs:/v/logs
+      - paiep_otel:/v/otel
+      - paiep_ui:/v/ui
+
+  # -------------------------------------------------------------------------
   # ping — trivial health/topology probe (profile: core).
   # Proves loopback-only publishing, the edge network, and healthchecks.
-  # Retired once the real M1 gateway becomes the edge service.
   # -------------------------------------------------------------------------
   ping:
-    image: nginx:alpine
+    <<: *hardened
+    image: ${GATEWAY_IMAGE:-nginx:1.30.9-alpine}
+    user: "101:101"
+    tmpfs: ["/run:uid=101", "/var/cache/nginx:uid=101"]
+    mem_limit: 64m
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_ping
     profiles: ["core"]
     restart: unless-stopped
     networks: [edge]
     ports:
       - "${BIND_HOST:-127.0.0.1}:${PING_HOST_PORT:-8080}:80"
-    # Mount every named volume (read-only) purely to materialize them at M0 and
-    # prove persistence. Later milestones mount these into their real owners
-    # (models=M1, vectors=M2/M3, db+memory=M5, kb=M3) and this probe is retired.
-    volumes:
-      - paiep_models:/mnt/models:ro
-      - paiep_vectors:/mnt/vectors:ro
-      - paiep_db:/mnt/db:ro
-      - paiep_kb:/mnt/kb:ro
-      - paiep_memory:/mnt/memory:ro
     healthcheck:
       test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:80/ || exit 1"]
       interval: 10s
@@ -84,12 +131,16 @@ services:
   # -------------------------------------------------------------------------
   # ollama — local LLM runtime (llama.cpp under the hood). [M1]
   # Profiles: inference (bare runtime) | gateway (behind the seam) | spike.
-  # On `edge` so it can pull models + be published on loopback for validation;
+  # On `edge` so it can pull models + serve editor autocomplete on loopback (no token);
   # on `backend` so the gateway/qdrant/spike reach it privately as `ollama`.
   # Models persist in the paiep_models named volume (re-pullable → reversible).
   # -------------------------------------------------------------------------
   ollama:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.6.2}
+    <<: *hardened
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.40.25}
+    user: "1000:1000"
+    tmpfs: ["/tmp:mode=1777"]
+    mem_limit: ${OLLAMA_MEM_LIMIT:-10g}
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_ollama
     profiles: ["inference", "gateway", "spike", "ingest", "rag", "memory", "agents", "mcp", "ui"]
     restart: unless-stopped
@@ -98,6 +149,7 @@ services:
       - "${BIND_HOST:-127.0.0.1}:${OLLAMA_HOST_PORT:-11434}:11434"
     environment:
       - OLLAMA_HOST=0.0.0.0:11434
+      - HOME=/home/ollama
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-30m}
       # Default context window for requests that cannot set num_ctx (OpenAI-compatible
       # /v1 via the gateway, used by agents). Matches RAG's num_ctx -> no model reloads.
@@ -107,7 +159,7 @@ services:
       # sequential calls of an agent chain (M6 measurement: cold prompt eval ~6 tok/s).
       - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-1}
     volumes:
-      - paiep_models:/root/.ollama
+      - paiep_models:/home/ollama/.ollama
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 10s
@@ -122,7 +174,11 @@ services:
   # rendered from docker/gateway/*.template via the image's envsubst step.
   # -------------------------------------------------------------------------
   gateway:
-    image: ${GATEWAY_IMAGE:-nginx:1.27-alpine}
+    <<: *hardened
+    image: ${GATEWAY_IMAGE:-nginx:1.30.9-alpine}
+    user: "101:101" # may bind port 80: Docker sets ip_unprivileged_port_start=0
+    tmpfs: ["/run:uid=101", "/var/cache/nginx:uid=101", "/etc/nginx/conf.d:uid=101"]
+    mem_limit: 128m
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_gateway
     profiles: ["gateway", "spike", "agents", "mcp", "ui"]
     restart: unless-stopped
@@ -133,7 +189,7 @@ services:
     ports:
       - "${BIND_HOST:-127.0.0.1}:${GATEWAY_HOST_PORT:-8081}:80"
     environment:
-      - GATEWAY_TOKEN=${GATEWAY_TOKEN:-paiep-local-dev-token}
+      - GATEWAY_TOKEN=${GATEWAY_TOKEN:?Run scripts/bootstrap.sh or set GATEWAY_TOKEN in docker/.env}
       - GATEWAY_MAX_CONCURRENCY=${GATEWAY_MAX_CONCURRENCY:-4}
       - OLLAMA_UPSTREAM=ollama:11434
       # Only substitute PAIEP vars in templates; leave nginx $vars intact.
@@ -151,25 +207,27 @@ services:
   # -------------------------------------------------------------------------
   # qdrant — shared vector store for RAG (M3/M4) and semantic memory (M5). [M2]
   # Profiles: vectordb (standalone, the M2 owner) | spike (M1 integration test).
-  # Backend-private for consumers; 6333 (REST) + 6334 (gRPC) published on
-  # loopback for bootstrap/inspection. Collections + payload indexes are
-  # created by scripts/qdrant-init.sh from config/index-catalog.yaml.
+  # Backend-private (no auth, so never published by default; for inspection add
+  # docker-compose.debug.yml). Collections + payload indexes are created by
+  # scripts/qdrant-init.sh from config/index-catalog.yaml.
   # State persists in the paiep_vectors named volume (re-creatable from
   # ingestion, so reversible). See ADR 0009 for schema/version pins.
   # -------------------------------------------------------------------------
   qdrant:
-    image: ${QDRANT_IMAGE:-qdrant/qdrant:v1.12.6}
+    <<: *hardened
+    image: ${QDRANT_IMAGE:-qdrant/qdrant:v1.20.4-unprivileged}
+    user: "1000:1000"
+    mem_limit: 1g
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_qdrant
     profiles: ["vectordb", "spike", "ingest", "rag", "memory", "agents", "mcp", "ui"]
     restart: unless-stopped
-    networks: [edge, backend]
-    ports:
-      - "${BIND_HOST:-127.0.0.1}:${QDRANT_HOST_PORT:-6333}:6333"
-      - "${BIND_HOST:-127.0.0.1}:${QDRANT_GRPC_HOST_PORT:-6334}:6334"
+    networks: [backend]
     environment:
       # Keep logs quiet and telemetry off (offline-first, NFR).
       - QDRANT__TELEMETRY_DISABLED=true
       - QDRANT__LOG_LEVEL=${QDRANT_LOG_LEVEL:-INFO}
+      - QDRANT__STORAGE__SNAPSHOTS_PATH=/qdrant/storage/.snapshots # read-only root filesystem
+      - QDRANT_INIT_FILE_PATH=/qdrant/storage/.qdrant-initialized
     volumes:
       - paiep_vectors:/qdrant/storage
     healthcheck:
@@ -188,6 +246,10 @@ services:
   # Reaches ollama/qdrant privately over the backend network.
   # -------------------------------------------------------------------------
   spike:
+    <<: *hardened
+    user: "1000:1000"
+    tmpfs: ["/tmp:mode=1777"]
+    mem_limit: 1g
     build:
       context: ../experiments/m1-spike
     image: ${COMPOSE_PROJECT_NAME:-paiep}_m1_spike
@@ -216,6 +278,7 @@ services:
   # read-only so edits need no rebuild. Idempotent (checksum-based re-ingest).
   # -------------------------------------------------------------------------
   ingest:
+    <<: *python
     build:
       context: ..
       dockerfile: rag/ingest/Dockerfile
@@ -252,6 +315,7 @@ services:
   # Backend-private; reaches ollama/qdrant by name (offline by construction).
   # -------------------------------------------------------------------------
   rag:
+    <<: *python
     build:
       context: ..
       dockerfile: rag/ingest/Dockerfile
@@ -274,7 +338,7 @@ services:
       - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
       - CHAT_MODEL=${CHAT_MODEL:-qwen2.5-coder:7b}
       # M5 long-term memory + sessions (fail-soft: rag works without it).
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-paiep-local-dev-password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Run scripts/bootstrap.sh or set POSTGRES_PASSWORD in docker/.env}
       - MEMORY_CONFIG=${MEMORY_CONFIG:-/app/config/memory.yaml}
       # M9 tracing: no-op unless the `observability` profile is running.
       - OTEL_EXPORTER_OTLP_ENDPOINT=${PAIEP_OTLP_ENDPOINT-http://otel-collector:4318}
@@ -286,24 +350,25 @@ services:
 
   # -------------------------------------------------------------------------
   # postgres — canonical, user-editable memory + session state (ADR 0009). [M5]
-  # Profiles: memory (owner) | rag (memory-in-context). Backend-private for
-  # consumers; published on loopback only for inspection/host CLI. Schema is
+  # Profiles: memory (owner) | rag (memory-in-context). Backend-private; for
+  # inspection from the host add docker-compose.debug.yml. Schema is
   # created by versioned migrations (memory/migrations/postgres) on first use.
   # Data lives in the paiep_db named volume (back up before destructive ops).
   # -------------------------------------------------------------------------
   postgres:
-    image: ${POSTGRES_IMAGE:-postgres:16.14-alpine}
+    <<: *hardened
+    image: ${POSTGRES_IMAGE:-postgres:16.16-alpine}
+    user: "70:70"
+    tmpfs: ["/tmp:mode=1777", "/run/postgresql:uid=70"]
+    mem_limit: 512m
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_postgres
     profiles: ["memory", "rag", "agents", "mcp", "ui"]
     restart: unless-stopped
-    networks: [edge, backend]
-    ports:
-      - "${BIND_HOST:-127.0.0.1}:${POSTGRES_HOST_PORT:-5432}:5432"
+    networks: [backend]
     environment:
       - POSTGRES_DB=paiep
       - POSTGRES_USER=paiep
-      # Local-only placeholder default; set a real value in docker/.env.
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-paiep-local-dev-password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Run scripts/bootstrap.sh or set POSTGRES_PASSWORD in docker/.env}
     volumes:
       - paiep_db:/var/lib/postgresql/data
     healthcheck:
@@ -323,6 +388,7 @@ services:
   # with `run --no-deps` (needs only ollama for embeddings); SQLite in paiep_memory.
   # -------------------------------------------------------------------------
   memory:
+    <<: *python
     build:
       context: ..
       dockerfile: rag/ingest/Dockerfile
@@ -344,7 +410,7 @@ services:
       - QDRANT_URL=http://qdrant:6333
       - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
       - CHAT_MODEL=${CHAT_MODEL:-qwen2.5-coder:7b}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-paiep-local-dev-password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Run scripts/bootstrap.sh or set POSTGRES_PASSWORD in docker/.env}
       - MEMORY_CONFIG=${MEMORY_CONFIG:-/app/config/memory.yaml}
       # M9 tracing: no-op unless the `observability` profile is running.
       - OTEL_EXPORTER_OTLP_ENDPOINT=${PAIEP_OTLP_ENDPOINT-http://otel-collector:4318}
@@ -365,6 +431,7 @@ services:
   # Policy: config/tool-policy.yaml (default-deny; shell/web/container off).
   # -------------------------------------------------------------------------
   agents:
+    <<: *python
     build:
       context: ..
       dockerfile: rag/ingest/Dockerfile
@@ -383,12 +450,12 @@ services:
     entrypoint: ["python", "/app/scripts/agent-cli.py"]
     environment:
       - ROUTER_BASE_URL=http://gateway/v1
-      - GATEWAY_TOKEN=${GATEWAY_TOKEN:-paiep-local-dev-token}
+      - GATEWAY_TOKEN=${GATEWAY_TOKEN:?Run scripts/bootstrap.sh or set GATEWAY_TOKEN in docker/.env}
       - PAIEP_PROFILE=${PAIEP_PROFILE:-cpu}
       - OLLAMA_BASE_URL=http://ollama:11434
       - QDRANT_URL=http://qdrant:6333
       - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-paiep-local-dev-password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Run scripts/bootstrap.sh or set POSTGRES_PASSWORD in docker/.env}
       - MEMORY_CONFIG=${MEMORY_CONFIG:-/app/config/memory.yaml}
       - AGENT_WORKSPACE=/workspace
       - AGENT_TRACE_DIR=/data/agent-traces
@@ -419,6 +486,7 @@ services:
   # Audit trail: paiep_memory volume, /data/mcp-audit/<date>.jsonl.
   # -------------------------------------------------------------------------
   mcp-local:
+    <<: *python
     build:
       context: ..
       dockerfile: rag/ingest/Dockerfile
@@ -443,6 +511,7 @@ services:
       - paiep_memory:/data
 
   mcp:
+    <<: *python
     build:
       context: ..
       dockerfile: rag/ingest/Dockerfile
@@ -473,11 +542,11 @@ services:
       - QDRANT_URL=http://qdrant:6333
       - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
       - CHAT_MODEL=${CHAT_MODEL:-qwen2.5-coder:7b}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-paiep-local-dev-password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Run scripts/bootstrap.sh or set POSTGRES_PASSWORD in docker/.env}
       - MEMORY_CONFIG=${MEMORY_CONFIG:-/app/config/memory.yaml}
       # paiep-tools -> agent orchestrator (as the agents service)
       - ROUTER_BASE_URL=http://gateway/v1
-      - GATEWAY_TOKEN=${GATEWAY_TOKEN:-paiep-local-dev-token}
+      - GATEWAY_TOKEN=${GATEWAY_TOKEN:?Run scripts/bootstrap.sh or set GATEWAY_TOKEN in docker/.env}
       - PAIEP_PROFILE=${PAIEP_PROFILE:-cpu}
       - AGENT_WORKSPACE=/workspace
       - AGENT_TRACE_DIR=/data/agent-traces
@@ -496,6 +565,7 @@ services:
   # Internal only; the separate MCPO 1.x environment connects over streamable HTTP.
   # -------------------------------------------------------------------------
   paiep-mcp-http:
+    <<: *python
     build:
       context: ..
       dockerfile: rag/ingest/Dockerfile
@@ -531,10 +601,10 @@ services:
       - QDRANT_URL=http://qdrant:6333
       - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
       - CHAT_MODEL=${CHAT_MODEL:-qwen2.5-coder:7b}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-paiep-local-dev-password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Run scripts/bootstrap.sh or set POSTGRES_PASSWORD in docker/.env}
       - MEMORY_CONFIG=${MEMORY_CONFIG:-/app/config/memory.yaml}
       - ROUTER_BASE_URL=http://gateway/v1
-      - GATEWAY_TOKEN=${GATEWAY_TOKEN:-paiep-local-dev-token}
+      - GATEWAY_TOKEN=${GATEWAY_TOKEN:?Run scripts/bootstrap.sh or set GATEWAY_TOKEN in docker/.env}
       - PAIEP_PROFILE=${PAIEP_PROFILE:-cpu}
       - AGENT_WORKSPACE=/workspace
       - AGENT_TRACE_DIR=/data/agent-traces
@@ -553,6 +623,7 @@ services:
   # The bridge is backend-only; the UI policy disables writes and agent approval.
   # -------------------------------------------------------------------------
   paiep-tools-api:
+    <<: *python
     image: ${COMPOSE_PROJECT_NAME:-paiep}_ingest
     profiles: ["ui"]
     restart: unless-stopped
@@ -580,7 +651,11 @@ services:
   # app state and the stable secret key preserve sessions/config across restarts.
   # -------------------------------------------------------------------------
   ui:
-    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.13.4}
+    <<: *hardened
+    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.14.3}
+    user: "1000:1000"
+    tmpfs: ["/tmp:mode=1777"]
+    mem_limit: 3g
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_ui
     profiles: ["ui"]
     restart: unless-stopped
@@ -594,6 +669,7 @@ services:
       - "${BIND_HOST:-127.0.0.1}:${OPENWEBUI_HOST_PORT:-8082}:8080"
     environment:
       - WEBUI_AUTH=true
+      - HOME=/tmp
       - ENABLE_SIGNUP=true
       - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY:?Set WEBUI_SECRET_KEY in docker/.env}
       - RAG_EMBEDDING_ENGINE=ollama
@@ -636,16 +712,13 @@ services:
   # stack and its volumes loses telemetry history only. See ADR 0013.
   # -------------------------------------------------------------------------
   otel-collector:
+    <<: *hardened
     image: ${OTELCOL_IMAGE:-otel/opentelemetry-collector-contrib:0.167.0}
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_otel_collector
     profiles: ["observability"]
     restart: unless-stopped
     networks: [backend]
     command: ["--config=/etc/otelcol/config.yaml"]
-    user: "0:0" # root-owned log volumes; all capabilities dropped, read-only root filesystem
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    read_only: true
     mem_limit: 256m
     volumes:
       - ./monitoring/otel-collector.yaml:/etc/otelcol/config.yaml:ro
@@ -654,6 +727,7 @@ services:
       - paiep_memory:/data:ro # agent + MCP audit trails
 
   tempo:
+    <<: *hardened
     image: ${TEMPO_IMAGE:-grafana/tempo:2.10.11}
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_tempo
     profiles: ["observability"]
@@ -666,18 +740,21 @@ services:
       - paiep_traces:/var/tempo
 
   loki:
+    <<: *hardened
     image: ${LOKI_IMAGE:-grafana/loki:3.7.11}
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_loki
     profiles: ["observability"]
     restart: unless-stopped
     networks: [backend]
     command: ["-config.file=/etc/loki/paiep.yaml"]
+    tmpfs: ["/tmp:mode=1777"]
     mem_limit: 384m
     volumes:
       - ./monitoring/loki.yaml:/etc/loki/paiep.yaml:ro
       - paiep_loki:/loki
 
   prometheus:
+    <<: *hardened
     image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.13.7}
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_prometheus
     profiles: ["observability"]
@@ -697,6 +774,7 @@ services:
       - paiep_metrics:/prometheus
 
   grafana:
+    <<: *hardened
     image: ${GRAFANA_IMAGE:-grafana/grafana:12.4.18}
     container_name: ${COMPOSE_PROJECT_NAME:-paiep}_grafana
     profiles: ["observability"]
@@ -725,6 +803,7 @@ services:
       - GF_NEWS_NEWS_FEED_ENABLED=false
       - GF_SECURITY_DISABLE_GRAVATAR=true
       - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/paiep/dashboards/paiep-overview.json
+    tmpfs: ["/tmp:mode=1777"]
     mem_limit: 512m
     volumes:
       - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro

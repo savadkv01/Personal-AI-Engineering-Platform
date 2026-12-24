@@ -11,11 +11,26 @@ ARGS    ?=
 .PHONY: help config up down ps logs health restart clean nuke \
         build qdrant-init ingest ask eval bench test memory migrate agent agent-run \
         mcp-up mcp-list mcp-smoke workspace ui-up ui-down ui-logs \
-        obs-up obs-down obs-logs obs-check
+        obs-up obs-down obs-logs obs-check bootstrap backup restore scan
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 	  awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+
+bootstrap: ## First start and updates: secrets, build, volumes, core services, models. ARGS="--ui --observability"
+	../scripts/bootstrap.sh $(ARGS)
+
+backup: ## Back up database, vectors, memory and UI data. ARGS="--models --dest DIR"
+	../scripts/backup.sh $(ARGS)
+
+restore: ## DESTRUCTIVE: restore a backup. DIR=<backup dir> [ARGS="--yes --only db,vectors"]
+	@if [ -z "$(DIR)" ]; then echo 'Usage: make restore DIR=<backup directory> [ARGS=...]'; exit 1; fi
+	../scripts/restore.sh "$(DIR)" $(ARGS)
+
+scan: ## Scan all images for fixable critical CVEs (downloads the Trivy database)
+	@for i in $$($(COMPOSE) --profile "*" config --images | sort -u); do echo "== $$i"; \
+	  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v $(PROJECT)_trivy:/root/.cache \
+	    aquasec/trivy:0.77.0 image --quiet --severity CRITICAL --ignore-unfixed "$$i"; done
 
 config: ## Validate the Compose file (lint)
 	$(COMPOSE) config -q && echo "compose config OK"

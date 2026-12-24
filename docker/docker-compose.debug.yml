@@ -1,0 +1,17 @@
+# PAIEP — optional override: reach Qdrant and Postgres from the host (loopback only). [M10]
+# Neither is published by default. Qdrant has no authentication, so any local program (and any web
+# page that can reach 127.0.0.1) could read your knowledge base while this is active.
+#
+#   cd docker
+#   docker compose -f docker-compose.yml -f docker-compose.debug.yml --profile memory up -d qdrant postgres
+#   docker compose --profile memory up -d qdrant postgres        # close the ports again
+services:
+  qdrant:
+    networks: [edge, backend]
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${QDRANT_HOST_PORT:-6333}:6333"
+      - "${BIND_HOST:-127.0.0.1}:${QDRANT_GRPC_HOST_PORT:-6334}:6334"
+  postgres:
+    networks: [edge, backend]
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${POSTGRES_HOST_PORT:-5432}:5432"

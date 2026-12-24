@@ -109,22 +109,16 @@ lives in [`docker/`](../../docker/). It is intentionally AI-free: a two-network 
 ([ADR 0005](../adr/0005-container-topology.md)), named volumes for all future state, an `.env` template,
 and a trivial `ping` health service gated behind the `core` Compose profile.
 
-### Quick start (inside WSL2/Ubuntu, from repo root)
+### Quick start
+
+`scripts/bootstrap.sh` brings up the whole platform; see
+[Hardening, backup and security review](10-hardening-release.md). To start only the M0 health probe:
 
 ```bash
-# One-shot: verify prereqs, create docker/.env, validate, and bring up 'core'
-bash scripts/bootstrap.sh
-
-# Or drive it with make
 cd docker
-cp .env.example .env      # first time only (git-ignored)
-make config               # docker compose config -q  → "compose config OK"
-make up                   # docker compose --profile core up -d
-make health               # show container status + loopback port bindings
-make down                 # stop (named volumes/data preserved)
+make up       # docker compose --profile core up -d  ->  http://127.0.0.1:8080/
+make down     # stop (named volumes/data preserved)
 ```
-
-Health probe once up: `http://127.0.0.1:8080/` (override via `PING_HOST_PORT` in `docker/.env`).
 
 ### Topology & profile matrix
 
