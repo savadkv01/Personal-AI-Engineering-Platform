@@ -14,9 +14,23 @@
 # Concurrency limit zone (keyed by server name → effectively a global cap).
 limit_conn_zone $server_name zone=paiep_gw:10m;
 
+# Structured access log (M9): no bodies, query strings or Authorization header. trace_id comes
+# from the W3C traceparent header PAIEP services send, linking a log line to its trace.
+map $http_traceparent $paiep_trace_id {
+    "~^[0-9a-f]+-(?<tid>[0-9a-f]+)-"  $tid;
+    default                           "";
+}
+log_format paiep_json escape=json
+    '{"ts":"$time_iso8601","method":"$request_method","uri":"$uri","status":$status,'
+    '"request_s":$request_time,"first_byte_s":"$upstream_header_time","bytes_in":$request_length,'
+    '"bytes_out":$bytes_sent,"client":"$http_user_agent","trace_id":"$paiep_trace_id"}';
+
 server {
     listen 80;
     server_name _;
+
+    access_log /var/log/nginx/access.log paiep_json;      # container stdout
+    access_log /var/log/paiep/gateway.jsonl paiep_json;   # tailed by the M9 collector (if running)
 
     # Return JSON on limit rejection so clients see an OpenAI-ish error shape.
     limit_conn_status 503;

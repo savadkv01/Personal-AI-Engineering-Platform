@@ -81,7 +81,7 @@ Adopt a **supervisor/router orchestration** with **bounded, mostly-sequential ch
   YAML is close enough that importing CrewAI later (Profile D) remains possible. Implementation details that
   also realise follow-ups above: HITL checkpoint before any write (LangGraph `interrupt`, Postgres-backed so
   approval survives restarts), Security veto, bounded remediation, enforced tool policy
-  ([`config/tool-policy.yaml`](../../config/tool-policy.yaml)), JSONL traces until Langfuse (M9). Measured
+  ([`config/tool-policy.yaml`](../../config/tool-policy.yaml)), JSONL traces (plus OpenTelemetry since M9, [ADR 0013](0013-observability-stack.md)). Measured
   CPU constraint: cold prompt processing ≈ 6 tok/s on the A+ machine, so prompts are kept small and
   prefix-stable (Ollama prompt cache) and `OLLAMA_NUM_PARALLEL=1`. See
   [`implementation/M6-agents.md`](../../implementation/M6-agents.md).

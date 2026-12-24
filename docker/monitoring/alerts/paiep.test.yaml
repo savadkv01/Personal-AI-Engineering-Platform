@@ -1,0 +1,61 @@
+# promtool unit tests for paiep.rules.yaml (`make obs-check`).
+rule_files: [paiep.rules.yaml]
+evaluation_interval: 15s
+
+tests:
+  - name: ServiceDown fires only for the target that stays down
+    interval: 30s
+    input_series:
+      - series: 'httpcheck_status{http_url="http://ollama:11434/api/version", http_status_class="2xx"}'
+        values: '1 1 0x10'
+      # A healthy target also exposes a permanent 0 series without a status code.
+      - series: 'httpcheck_status{http_url="http://gateway/health", http_status_class="2xx"}'
+        values: '0x12'
+      - series: 'httpcheck_status{http_url="http://gateway/health", http_status_class="2xx", http_status_code="200"}'
+        values: '1x12'
+      - series: 'tcpcheck_status_ratio{tcpcheck_endpoint="postgres:5432"}'
+        values: '1x12'
+    alert_rule_test:
+      - { alertname: ServiceDown, eval_time: 1m, exp_alerts: [] }
+      - alertname: ServiceDown
+        eval_time: 4m
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: http://ollama:11434/api/version
+              http_url: http://ollama:11434/api/version
+            exp_annotations:
+              summary: "http://ollama:11434/api/version is not answering"
+              action: "docker ps -a --filter name=paiep_ ; then docker logs <container>"
+
+  - name: Auth failures below the threshold stay quiet, a burst fires, then it resolves
+    interval: 15s
+    input_series:
+      - series: 'paiep_gateway_request_duration_seconds_count{code="401", route="/v1/models"}'
+        values: '0 2x20 10x80'
+    alert_rule_test:
+      - { alertname: GatewayAuthFailures, eval_time: 4m, exp_alerts: [] }
+      - alertname: GatewayAuthFailures
+        eval_time: 7m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Repeated unauthorized gateway requests"
+              action: "A client has an outdated GATEWAY_TOKEN, or something is probing the port"
+      - { alertname: GatewayAuthFailures, eval_time: 20m, exp_alerts: [] }
+
+  - name: A single failed model call fires; successful calls do not
+    interval: 15s
+    input_series:
+      - series: 'paiep_span_calls_total{span_name="chat m:7b", status_code="STATUS_CODE_ERROR"}'
+        values: '0 1x20'
+      - series: 'paiep_span_calls_total{span_name="embeddings e", status_code="STATUS_CODE_UNSET"}'
+        values: '0 5x20'
+    alert_rule_test:
+      - alertname: ModelCallFailing
+        eval_time: 3m
+        exp_alerts:
+          - exp_labels: { severity: warning, span_name: "chat m:7b" }
+            exp_annotations:
+              summary: "chat m:7b failed in the last 15 minutes"
+              action: "Grafana > Explore > Tempo: { status = error }"

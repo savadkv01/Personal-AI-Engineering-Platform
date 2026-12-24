@@ -1,0 +1,8 @@
+apiVersion: 1
+providers:
+  - name: paiep
+    folder: PAIEP
+    type: file
+    allowUiUpdates: false            # edit docker/monitoring/dashboards/*.json, reloaded every 30 s
+    updateIntervalSeconds: 30
+    options: { path: /var/lib/paiep/dashboards }

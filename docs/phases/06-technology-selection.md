@@ -236,6 +236,9 @@ batch jobs (bulk ingestion, periodic re-index, benchmark runs) become real.
 
 **Winner: Langfuse** for **LLM/agent tracing** + optional **Prometheus/Grafana** for system metrics.
 
+> **Superseded in M9 (2026-12-24):** Langfuse now needs seven services and a 16 GiB VM, so traces go to
+> **Grafana Tempo** instead. See [ADR 0013](../adr/0013-observability-stack.md).
+
 - **Why:** The most valuable signals here are **LLM-native** (prompt/response traces, tokens, latency,
   eval scores) — Langfuse targets exactly this and is self-hostable/offline (O8, FR-066; feeds Phase 11
   benchmarks). Prometheus/Grafana cover host/container metrics when needed.

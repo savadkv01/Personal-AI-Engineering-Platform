@@ -1,0 +1,272 @@
+# PAIEP telemetry collector (M9, ADR 0013).
+# ---------------------------------------------------------------------------
+# The only telemetry endpoint apps know about. It
+#   1. receives OTLP traces from the Python services,
+#   2. tails the JSONL audit trails and the gateway access log (read-only volumes),
+#   3. masks credentials, then
+#   4. derives metrics from spans/logs (one-shot CLIs are too short-lived to scrape).
+# Swap or add a trace backend (e.g. Langfuse on Profile C/D) in `exporters` only.
+# No Docker socket: per-container stats stay with `docker stats` (ADR 0006).
+# ---------------------------------------------------------------------------
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol      # log read offsets survive restarts
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318       # backend network only; never published
+
+  file_log/gateway:
+    include: [/var/log/paiep/gateway.jsonl]
+    start_at: beginning
+    storage: file_storage
+    resource: { service.name: paiep-gateway, service.namespace: paiep }
+    operators: &jsonl
+      - type: json_parser
+        parse_to: body
+        timestamp:
+          parse_from: body.ts
+          layout_type: gotime
+          layout: "2006-01-02T15:04:05.999999999Z07:00"
+
+  file_log/mcp_audit:
+    include: [/data/mcp-audit/*.jsonl]
+    start_at: beginning
+    storage: file_storage
+    resource: { service.name: paiep-mcp-audit, service.namespace: paiep }
+    operators: *jsonl
+
+  file_log/agent_trace:
+    include: [/data/agent-traces/*.jsonl]
+    start_at: beginning
+    storage: file_storage
+    resource: { service.name: paiep-agent-trace, service.namespace: paiep }
+    operators: *jsonl
+
+  # /proc/stat, /proc/meminfo and /proc/loadavg are not namespaced: these are the numbers of the
+  # whole Docker VM (Docker Desktop/WSL2) or host (Linux).
+  host_metrics:
+    collection_interval: 30s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization: { enabled: true }
+      memory:
+        metrics:
+          system.memory.utilization: { enabled: true }
+      load:
+
+  http_check:
+    collection_interval: 30s
+    targets:
+      - endpoint: http://gateway/health
+      - endpoint: http://ollama:11434/api/version
+      - endpoint: http://qdrant:6333/readyz
+  tcp_check:
+    collection_interval: 30s
+    targets:
+      - endpoint: postgres:5432
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 160
+    spike_limit_mib: 40
+
+  # Defence in depth: apps already hash free text; this masks credentials that slip into errors.
+  redaction:
+    allow_all_keys: true
+    blocked_values:
+      - "(?i)bearer\\s+[a-z0-9._~+/=-]+"
+      - "://[^:/\\s]+:[^@\\s]+@"
+      - "\\bsk-[A-Za-z0-9_-]{16,}"
+      - "\\bgh[pousr]_[A-Za-z0-9]{20,}"
+
+  # Each CLI run has a random instance id; as a metric label it would add a series per run.
+  resource/no_instance:
+    attributes:
+      - { key: service.instance.id, action: delete }
+
+  # The MCP SDK traces every protocol message; keep only tool calls.
+  filter/mcp_noise:
+    error_mode: ignore
+    traces:
+      span:
+        - attributes["mcp.method.name"] != nil and attributes["mcp.method.name"] != "tools/call"
+
+  # Loki rejects samples older than its retention; skip them on the first (historical) read.
+  filter/expired:
+    error_mode: ignore
+    logs:
+      log_record:
+        - time < Now() - Duration("330h")
+  filter/live:
+    error_mode: ignore
+    logs:
+      log_record:
+        - time < Now() - Duration("15m")
+
+  transform/logs:
+    error_mode: ignore
+    log_statements:
+      # Agent trails hold tasks, tool input and model text. Only operational fields leave the volume.
+      - context: log
+        conditions:
+          - resource.attributes["service.name"] == "paiep-agent-trace"
+        statements:
+          - keep_keys(body, ["ts", "task_id", "trace_id", "kind", "agent", "to", "model", "tier",
+            "prompt_tokens", "completion_tokens", "latency_ms", "final_turn", "tool", "ok", "denied",
+            "method", "status", "severity", "llm_calls", "agent_steps", "elapsed_s", "phase", "passed",
+            "round", "change_kind", "scheduled", "path", "target", "exit_code", "created", "bytes",
+            "applied", "written", "memory_id", "type", "scope", "approved", "error", "reason"])
+          # Elsewhere "reason" can quote review findings.
+          - delete_key(body, "reason") where body["kind"] != "policy.deny" and body["kind"] != "budget.stop"
+      - context: log
+        conditions:
+          - resource.attributes["service.name"] == "paiep-gateway"
+        statements:
+          - set(attributes["route"], "other")
+          - set(attributes["route"], body["uri"]) where IsMatch(body["uri"],
+            "^/v1/(chat/completions|completions|embeddings|models|responses)$")
+          - set(attributes["code"], String(body["status"]))
+          - set(attributes["duration_s"], Double(body["request_s"]))
+      - context: log
+        conditions:
+          - resource.attributes["service.name"] == "paiep-mcp-audit"
+        statements:
+          - set(attributes["server"], body["server"])
+          - set(attributes["tool"], body["tool"])
+          - set(attributes["outcome"], body["outcome"])
+          - set(attributes["duration_s"], Double(body["ms"]) / 1000.0)
+
+  # Prometheus needs a start time to count the FIRST event of a new series (increase() would
+  # report 0). signal_to_metrics emits deltas without one, so add it before accumulating.
+  transform/start_time:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(start_time, time - Duration("1s")) where start_time_unix_nano == 0
+  delta_to_cumulative:
+    max_stale: 720h
+
+connectors:
+  forward/logs_live:
+
+  # Request rate, errors and latency per span name (LLM, embeddings, RAG, agents, tools).
+  span_metrics:
+    namespace: paiep.span
+    histogram:
+      unit: s
+      explicit:
+        # CPU inference spans seconds to tens of minutes.
+        buckets: &latency [50ms, 250ms, 1s, 2500ms, 5s, 10s, 30s, 60s, 120s, 300s, 600s, 1200s, 1800s]
+    exclude_dimensions: [span.kind, collector.instance.id]
+    metrics_flush_interval: 15s
+
+  signal_to_metrics:
+    spans:
+      - name: paiep.llm.tokens
+        description: Tokens processed by local models
+        unit: "{token}"
+        conditions: ['attributes["gen_ai.usage.input_tokens"] != nil']
+        attributes:
+          - key: gen_ai.request.model
+          - key: gen_ai.operation.name
+          - key: token_type
+            default_value: input
+        sum: { value: 'Double(attributes["gen_ai.usage.input_tokens"])', monotonic: true }
+      - name: paiep.llm.tokens
+        description: Tokens processed by local models
+        unit: "{token}"
+        conditions: ['attributes["gen_ai.usage.output_tokens"] != nil']
+        attributes:
+          - key: gen_ai.request.model
+          - key: gen_ai.operation.name
+          - key: token_type
+            default_value: output
+        sum: { value: 'Double(attributes["gen_ai.usage.output_tokens"])', monotonic: true }
+      - name: paiep.agent.tasks
+        description: Agent task runs by resulting status
+        unit: "{task}"
+        conditions: ['attributes["paiep.task.status"] != nil']
+        attributes:
+          - key: paiep.task.status
+        sum: { value: "1.0", monotonic: true }
+      - name: paiep.rag.answers
+        description: RAG answers by grounding
+        unit: "{answer}"
+        conditions: ['attributes["paiep.rag.grounded"] != nil']
+        attributes:
+          - key: paiep.rag.grounded
+        sum: { value: "1.0", monotonic: true }
+    logs:
+      - name: paiep.gateway.request.duration
+        description: Gateway request duration (includes queueing and generation)
+        unit: s
+        conditions: ['attributes["route"] != nil']
+        attributes:
+          - key: route
+          - key: code
+        histogram:
+          buckets: [0.05, 0.25, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1200, 1800]
+          value: 'attributes["duration_s"]'
+      - name: paiep.mcp.tool.duration
+        description: MCP tool call duration
+        unit: s
+        conditions: ['attributes["outcome"] != nil']
+        attributes:
+          - key: server
+          - key: tool
+          - key: outcome
+        histogram:
+          buckets: [0.05, 0.25, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1200, 1800]
+          value: 'attributes["duration_s"]'
+
+exporters:
+  otlp_http/tempo:
+    endpoint: http://tempo:4318
+    sending_queue: { batch: { flush_timeout: 2s } }
+  otlp_http/loki:
+    endpoint: http://loki:3100/otlp
+    sending_queue: { batch: { flush_timeout: 2s } }
+  prometheus/events:
+    endpoint: 0.0.0.0:8889
+    metric_expiration: 720h          # personal use is sparse: keep counters between tasks
+    enable_open_metrics: true
+    without_scope_info: true
+  prometheus/health:
+    endpoint: 0.0.0.0:8890
+    metric_expiration: 75s           # a dead service must not keep its last "up" value
+    without_scope_info: true
+
+service:
+  extensions: [file_storage]
+  telemetry:
+    logs: { level: warn, disable_stacktrace: true }
+    metrics:
+      level: basic
+      readers:
+        - pull: { exporter: { prometheus: { host: 0.0.0.0, port: 8888 } } }
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/no_instance, filter/mcp_noise, redaction]
+      exporters: [otlp_http/tempo, span_metrics, signal_to_metrics]
+    logs:
+      receivers: [file_log/gateway, file_log/mcp_audit, file_log/agent_trace]
+      processors: [memory_limiter, filter/expired, transform/logs, redaction]
+      exporters: [otlp_http/loki, forward/logs_live]
+    logs/live:                       # log-derived metrics count new events only, not history
+      receivers: [forward/logs_live]
+      processors: [filter/live]
+      exporters: [signal_to_metrics]
+    metrics/events:
+      receivers: [span_metrics, signal_to_metrics]
+      processors: [memory_limiter, transform/start_time, delta_to_cumulative]
+      exporters: [prometheus/events]
+    metrics/health:
+      receivers: [host_metrics, http_check, tcp_check]
+      processors: [memory_limiter]
+      exporters: [prometheus/health]

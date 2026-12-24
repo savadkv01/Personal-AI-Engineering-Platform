@@ -8,9 +8,12 @@ gate and human approval. shell / container / web.fetch are denied unless enabled
 """
 from __future__ import annotations
 
+import functools
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
+
+from observability import telemetry
 
 from .policy import ToolPolicy
 
@@ -36,6 +39,24 @@ class Observation:
                 "text": self.text[:500]}
 
 
+def _tool_span(tool: str, persona):
+    return telemetry.span(f"execute_tool {tool}", {
+        "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": tool, "gen_ai.agent.name": persona.name})
+
+
+def _traced(tool: str, ok_key: str):
+    """Trace an approved side effect; ``ok_key`` is the success flag in its result record."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def inner(self, persona, *args, **kwargs):
+            with _tool_span(tool, persona) as sp:
+                rec = fn(self, persona, *args, **kwargs)
+                sp.set_attribute("paiep.tool.ok", bool(rec.get(ok_key)))
+                return rec
+        return inner
+    return deco
+
+
 class ToolRuntime:
     def __init__(self, policy: ToolPolicy, *, memory=None,
                  rag_search: Callable[[str, str | None, int], list[dict]] | None = None,
@@ -51,6 +72,18 @@ class ToolRuntime:
     def call(self, persona, tool: str, tool_input: str, *, scope: str | None,
              limit: int = 3, overlay: dict[str, str] | None = None) -> Observation:
         """``overlay``: path -> proposed (not yet applied) content, visible to fs.read in-task."""
+        # The name comes from the model: keep span names (and metric labels) bounded.
+        with _tool_span(tool if tool in TOOL_HELP else "other", persona) as sp:
+            obs = self._call(persona, tool, tool_input, scope=scope, limit=limit, overlay=overlay)
+            telemetry.set_attributes(sp, {"paiep.tool.ok": obs.ok, "paiep.tool.denied": obs.denied,
+                                          "paiep.tool.sources": len(obs.sources),
+                                          **telemetry.content("paiep.tool.input", tool_input)})
+            if not obs.ok and not obs.denied:
+                telemetry.fail(sp, "tool_error", obs.text)
+            return obs
+
+    def _call(self, persona, tool: str, tool_input: str, *, scope: str | None,
+              limit: int, overlay: dict[str, str] | None) -> Observation:
         d = self.policy.tool_allowed(persona, tool)
         if not d:
             return self._deny(persona, tool, tool_input, d.reason)
@@ -151,6 +184,7 @@ class ToolRuntime:
         return Observation("vcs", tool_input, res.returncode == 0, out)
 
     # ------------------------------------------------ approved side effects
+    @_traced("fs.write", "applied")
     def apply_write(self, persona, path: str, content: str) -> dict:
         """Re-check policy at apply time, then write. Called only after approval."""
         d = self.policy.check_write(persona, path, content)
@@ -166,6 +200,7 @@ class ToolRuntime:
         self._trace("apply.write", {"agent": persona.name, **rec})
         return rec
 
+    @_traced("test.run", "passed")
     def run_tests(self, persona, target: str) -> dict:
         d = self.policy.tool_allowed(persona, "test.run")
         if not d:
@@ -187,6 +222,7 @@ class ToolRuntime:
         self._trace("apply.test", {"agent": persona.name, **{k: v for k, v in rec.items() if k != "output"}})
         return rec
 
+    @_traced("memory.write", "written")
     def memory_write(self, persona, mtype: str, content: str, *, scope: str, task_id: str) -> dict:
         d = self.policy.tool_allowed(persona, "memory.write")
         if not d:

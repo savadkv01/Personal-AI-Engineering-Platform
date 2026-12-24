@@ -21,6 +21,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from observability import telemetry  # noqa: E402
 from rag.query.config import load_query_config  # noqa: E402
 from rag.query.engine import answer  # noqa: E402
 
@@ -54,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(rerank=None)
     args = p.parse_args(argv)
 
+    telemetry.setup("paiep-rag")
     cfg = load_query_config()
     if args.top_k is not None:
         cfg.retrieval.top_k = args.top_k

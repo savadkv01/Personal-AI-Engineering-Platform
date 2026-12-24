@@ -37,6 +37,19 @@ volumes:
     name: ${COMPOSE_PROJECT_NAME:-paiep}_memory
   paiep_ui:
     name: ${COMPOSE_PROJECT_NAME:-paiep}_ui
+  # M9 observability: gateway access log + disposable telemetry history.
+  paiep_logs:
+    name: ${COMPOSE_PROJECT_NAME:-paiep}_logs
+  paiep_otel:
+    name: ${COMPOSE_PROJECT_NAME:-paiep}_otel
+  paiep_traces:
+    name: ${COMPOSE_PROJECT_NAME:-paiep}_traces
+  paiep_loki:
+    name: ${COMPOSE_PROJECT_NAME:-paiep}_loki
+  paiep_metrics:
+    name: ${COMPOSE_PROJECT_NAME:-paiep}_metrics
+  paiep_grafana:
+    name: ${COMPOSE_PROJECT_NAME:-paiep}_grafana
 
 services:
   # -------------------------------------------------------------------------
@@ -127,6 +140,7 @@ services:
       - NGINX_ENVSUBST_FILTER=^(GATEWAY_TOKEN|GATEWAY_MAX_CONCURRENCY|OLLAMA_UPSTREAM)$$
     volumes:
       - ./gateway:/etc/nginx/templates:ro
+      - paiep_logs:/var/log/paiep
     healthcheck:
       test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:80/health || exit 1"]
       interval: 10s
@@ -221,6 +235,9 @@ services:
       - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
       - INGEST_PATHS=${INGEST_PATHS:-knowledge}
       - INGEST_SOURCE_ROOT=/app
+      # M9 tracing: no-op unless the `observability` profile is running.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${PAIEP_OTLP_ENDPOINT-http://otel-collector:4318}
+      - PAIEP_TRACE_CONTENT=${PAIEP_TRACE_CONTENT:-false}
     volumes:
       - ../knowledge:/app/knowledge:ro
       - ../config:/app/config:ro
@@ -259,6 +276,9 @@ services:
       # M5 long-term memory + sessions (fail-soft: rag works without it).
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-paiep-local-dev-password}
       - MEMORY_CONFIG=${MEMORY_CONFIG:-/app/config/memory.yaml}
+      # M9 tracing: no-op unless the `observability` profile is running.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${PAIEP_OTLP_ENDPOINT-http://otel-collector:4318}
+      - PAIEP_TRACE_CONTENT=${PAIEP_TRACE_CONTENT:-false}
     volumes:
       - ../config:/app/config:ro
       - ../benchmarks:/app/benchmarks:ro
@@ -326,6 +346,9 @@ services:
       - CHAT_MODEL=${CHAT_MODEL:-qwen2.5-coder:7b}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-paiep-local-dev-password}
       - MEMORY_CONFIG=${MEMORY_CONFIG:-/app/config/memory.yaml}
+      # M9 tracing: no-op unless the `observability` profile is running.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${PAIEP_OTLP_ENDPOINT-http://otel-collector:4318}
+      - PAIEP_TRACE_CONTENT=${PAIEP_TRACE_CONTENT:-false}
     volumes:
       - ../config:/app/config:ro
       - ../benchmarks:/app/benchmarks
@@ -377,6 +400,9 @@ services:
       # Offline-first: never ship traces to LangSmith (LangGraph dependency).
       - LANGSMITH_TRACING=false
       - LANGCHAIN_TRACING_V2=false
+      # M9 tracing: no-op unless the `observability` profile is running.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${PAIEP_OTLP_ENDPOINT-http://otel-collector:4318}
+      - PAIEP_TRACE_CONTENT=${PAIEP_TRACE_CONTENT:-false}
     volumes:
       - ../config:/app/config:ro
       - ${PAIEP_WORKSPACE:-..}:/workspace
@@ -457,6 +483,9 @@ services:
       - AGENT_TRACE_DIR=/data/agent-traces
       - LANGSMITH_TRACING=false
       - LANGCHAIN_TRACING_V2=false
+      # M9 tracing: no-op unless the `observability` profile is running.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${PAIEP_OTLP_ENDPOINT-http://otel-collector:4318}
+      - PAIEP_TRACE_CONTENT=${PAIEP_TRACE_CONTENT:-false}
     volumes:
       - ../config:/app/config:ro
       - ${PAIEP_WORKSPACE:-..}:/workspace
@@ -511,6 +540,9 @@ services:
       - AGENT_TRACE_DIR=/data/agent-traces
       - LANGSMITH_TRACING=false
       - LANGCHAIN_TRACING_V2=false
+      # M9 tracing: no-op unless the `observability` profile is running.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${PAIEP_OTLP_ENDPOINT-http://otel-collector:4318}
+      - PAIEP_TRACE_CONTENT=${PAIEP_TRACE_CONTENT:-false}
     volumes:
       - ../config:/app/config:ro
       - ${PAIEP_WORKSPACE:-..}:/workspace:ro
@@ -591,6 +623,116 @@ services:
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # -------------------------------------------------------------------------
+  # Observability stack (profile: observability, off by default). [M9]
+  #   apps --OTLP--> otel-collector --> tempo (traces) / loki (logs)
+  #   prometheus scrapes the collector + qdrant; grafana is the only UI.
+  # Config: docker/monitoring/. Only Grafana is published (loopback). Removing the
+  # stack and its volumes loses telemetry history only. See ADR 0013.
+  # -------------------------------------------------------------------------
+  otel-collector:
+    image: ${OTELCOL_IMAGE:-otel/opentelemetry-collector-contrib:0.167.0}
+    container_name: ${COMPOSE_PROJECT_NAME:-paiep}_otel_collector
+    profiles: ["observability"]
+    restart: unless-stopped
+    networks: [backend]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    user: "0:0" # root-owned log volumes; all capabilities dropped, read-only root filesystem
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 256m
+    volumes:
+      - ./monitoring/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - paiep_otel:/var/lib/otelcol
+      - paiep_logs:/var/log/paiep:ro
+      - paiep_memory:/data:ro # agent + MCP audit trails
+
+  tempo:
+    image: ${TEMPO_IMAGE:-grafana/tempo:2.10.11}
+    container_name: ${COMPOSE_PROJECT_NAME:-paiep}_tempo
+    profiles: ["observability"]
+    restart: unless-stopped
+    networks: [backend]
+    command: ["-config.file=/etc/tempo.yaml"]
+    mem_limit: 512m
+    volumes:
+      - ./monitoring/tempo.yaml:/etc/tempo.yaml:ro
+      - paiep_traces:/var/tempo
+
+  loki:
+    image: ${LOKI_IMAGE:-grafana/loki:3.7.11}
+    container_name: ${COMPOSE_PROJECT_NAME:-paiep}_loki
+    profiles: ["observability"]
+    restart: unless-stopped
+    networks: [backend]
+    command: ["-config.file=/etc/loki/paiep.yaml"]
+    mem_limit: 384m
+    volumes:
+      - ./monitoring/loki.yaml:/etc/loki/paiep.yaml:ro
+      - paiep_loki:/loki
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.13.7}
+    container_name: ${COMPOSE_PROJECT_NAME:-paiep}_prometheus
+    profiles: ["observability"]
+    restart: unless-stopped
+    networks: [backend]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=1GB
+      # Sparse counters: count the first event of a new series instead of losing it.
+      - --enable-feature=created-timestamp-zero-ingestion
+    mem_limit: 384m
+    volumes:
+      - ./monitoring/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts:/etc/prometheus/alerts:ro
+      - paiep_metrics:/prometheus
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:12.4.18}
+    container_name: ${COMPOSE_PROJECT_NAME:-paiep}_grafana
+    profiles: ["observability"]
+    restart: unless-stopped
+    networks: [edge, backend]
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${GRAFANA_HOST_PORT:-3000}:3000"
+    # Checked here, not with `:?`: Compose interpolates the whole file, so a missing value
+    # would otherwise break every other profile (including the editor MCP servers).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        [ -n "$$GF_SECURITY_ADMIN_PASSWORD" ] || { echo "Set GRAFANA_ADMIN_PASSWORD in docker/.env" >&2; exit 1; }
+        exec /run.sh
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_LOG_LEVEL=warn
+      # Offline-first: no telemetry, update checks, plugin downloads, news or avatars.
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+      - GF_PLUGINS_PREINSTALL_DISABLED=true
+      - GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED=true
+      - GF_NEWS_NEWS_FEED_ENABLED=false
+      - GF_SECURITY_DISABLE_GRAVATAR=true
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/paiep/dashboards/paiep-overview.json
+    mem_limit: 512m
+    volumes:
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/providers:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/dashboards:/var/lib/paiep/dashboards:ro
+      - paiep_grafana:/var/lib/grafana
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 5

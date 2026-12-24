@@ -1,10 +1,12 @@
-"""JSONL audit trail per task (one file per thread id). Langfuse arrives in M9."""
+"""JSONL audit trail per task (one file per thread id); linked to OTel traces by ``trace_id`` (M9)."""
 from __future__ import annotations
 
 import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+from observability import telemetry
 
 
 class TraceSink:
@@ -25,6 +27,8 @@ class TraceSink:
         # Reserved fields are written last so event data can never overwrite them.
         ev = {**data, "ts": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
               "t": round(time.time(), 3), "task_id": self.task_id, "kind": kind}
+        if tid := telemetry.trace_id():
+            ev["trace_id"] = tid
         self.events.append(ev)
         if self.dir and self.task_id:
             with open(self.dir / f"{self.task_id}.jsonl", "a", encoding="utf-8") as fh:

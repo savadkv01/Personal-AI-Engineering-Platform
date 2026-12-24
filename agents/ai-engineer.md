@@ -25,4 +25,4 @@ Own model serving profiles, evaluation harnesses, prompt/RAG tuning, and benchma
 Reproducible evals; measured metrics (tokens/s, first-token latency, recall) replace qualitative ratings.
 
 ## Stack mapping
-LangGraph node; Ollama runtime management; Langfuse traces; benchmarks under `benchmarks/`.
+LangGraph node; Ollama runtime management; OpenTelemetry traces (M9); benchmarks under `benchmarks/`.

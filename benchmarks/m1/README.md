@@ -19,6 +19,9 @@
 Median across `--runs` (default 3, after `--warmup` 1) is reported; warm-up
 excludes cold model load from the steady-state numbers.
 
+For latency and token trends during normal use, see the Grafana dashboards in
+[Observability (M9)](../../docs/setup/09-observability.md).
+
 ## How to run
 
 ```bash

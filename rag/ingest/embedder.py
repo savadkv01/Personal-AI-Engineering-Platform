@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import urllib.request
 
+from observability import telemetry
+
 from .config import ServiceConfig
 
 
@@ -21,16 +23,28 @@ def embed_texts(texts: list[str], svc: ServiceConfig) -> list[list[float]]:
 
 
 def _embed_batch(batch: list[str], svc: ServiceConfig) -> list[list[float]]:
+    with telemetry.span(f"embeddings {svc.model}", {
+            "gen_ai.operation.name": "embeddings", "gen_ai.provider.name": "ollama",
+            "gen_ai.request.model": svc.model, "paiep.embed.batch_size": len(batch)},
+            kind=telemetry.SpanKind.CLIENT) as sp:
+        data = _request(batch, svc)
+        telemetry.set_attributes(sp, {"gen_ai.usage.input_tokens": data.get("prompt_eval_count")})
+        return _check(data, batch, svc)
+
+
+def _request(batch: list[str], svc: ServiceConfig) -> dict:
     url = svc.base_url + svc.endpoint
     body = json.dumps({"model": svc.model, "input": batch}).encode()
     req = urllib.request.Request(url, data=body, method="POST",
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=svc.request_timeout) as resp:
-            data = json.loads(resp.read().decode())
+            return json.loads(resp.read().decode())
     except Exception as exc:  # noqa: BLE001 - surface a clear ingest error
         raise EmbedError(f"embed request failed ({url}): {exc}") from exc
 
+
+def _check(data: dict, batch: list[str], svc: ServiceConfig) -> list[list[float]]:
     vectors = data.get("embeddings")
     if not vectors or len(vectors) != len(batch):
         raise EmbedError(f"expected {len(batch)} embeddings, got {len(vectors or [])}")

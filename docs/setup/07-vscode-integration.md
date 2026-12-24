@@ -67,7 +67,8 @@ ask before running them; the template's auto-approve lists contain **read-only t
 ⚠ = `destructiveHint` — clients always ask. Every call is written to `/data/mcp-audit/<date>.jsonl`
 (server, tool, scope, arguments, outcome, latency). Free-text arguments (`content`, `query`, `question`,
 `task`) and any value longer than `max_arg_chars` are logged **only as length + sha256**, so
-`memory_forget` leaves no plaintext copy in the audit trail. Langfuse tracing arrives with M9.
+`memory_forget` leaves no plaintext copy in the audit trail. With the
+[observability stack](09-observability.md) running, calls are also traced and searchable in Grafana.
 
 **Trust boundary — scope.** `PAIEP_SCOPE` comes from the client's MCP config, so it selects (it does not
 authenticate) a project: any local client can name any scope. This is acceptable for the single-user,

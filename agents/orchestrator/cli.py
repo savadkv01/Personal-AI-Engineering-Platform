@@ -12,6 +12,8 @@ import json
 import logging
 import sys
 
+from observability import telemetry
+
 from .runtime import open_runtime
 from .supervisor import plan_task
 
@@ -98,6 +100,8 @@ def _emit(args, v: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="[%(name)s] %(levelname)s %(message)s")
     args = build_parser().parse_args(argv)
+    if args.cmd in ("route", "run", "approve", "reject"):
+        telemetry.setup("paiep-agents")
     rt = open_runtime(with_memory=args.cmd not in ("personas", "trace", "list"))
     try:
         return _dispatch(args, rt)

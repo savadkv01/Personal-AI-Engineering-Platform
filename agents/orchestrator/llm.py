@@ -18,6 +18,8 @@ from pathlib import Path
 
 import yaml
 
+from observability import telemetry
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -114,6 +116,7 @@ class ChatClient:
         headers = {"Content-Type": "application/json"}
         if self.cfg.kind == "openai" and self.cfg.token:
             headers["Authorization"] = f"Bearer {self.cfg.token}"
+        telemetry.inject(headers)
         req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.cfg.request_timeout) as resp:
@@ -141,6 +144,22 @@ class ChatClient:
         opts = self.router.options(tier)
         temperature = float(opts.get("temperature", 0.1))
         n_out = int(max_tokens or opts.get("max_tokens", 700))
+        with telemetry.span(f"chat {model}", {
+                "gen_ai.operation.name": "chat", "gen_ai.provider.name": "ollama",
+                "gen_ai.request.model": model, "gen_ai.request.temperature": temperature,
+                "gen_ai.request.max_tokens": n_out, "paiep.llm.tier": tier,
+                **telemetry.content("gen_ai.input", json.dumps(messages))},
+                kind=telemetry.SpanKind.CLIENT) as sp:
+            res = self._complete(messages, model, tier, temperature, n_out, schema)
+            telemetry.set_attributes(sp, {
+                "gen_ai.usage.input_tokens": res.prompt_tokens,
+                "gen_ai.usage.output_tokens": res.completion_tokens,
+                "paiep.llm.valid_json": res.data is not None if schema else None,
+                **telemetry.content("gen_ai.output", res.text)})
+        return res
+
+    def _complete(self, messages: list[dict], model: str, tier: str, temperature: float, n_out: int,
+                  schema: dict | None) -> ChatResult:
         t0 = time.perf_counter()
         if self.cfg.kind == "openai":
             body = {"model": model, "messages": messages, "temperature": temperature,

@@ -13,6 +13,8 @@ import json
 import os
 import sys
 
+from observability import telemetry
+
 from .config import load_config
 from .pipeline import run
 
@@ -47,9 +49,15 @@ def main(argv: list[str] | None = None) -> int:
           f"dim={cfg.service.dim} scope={args.scope}")
     print(f"[ingest] paths={args.paths}")
 
-    stats = run(args.paths, scope=args.scope, tags=tags,
-                collection_override=args.collection, force=args.force,
-                dry_run=args.dry_run, prune=args.prune, config=cfg)
+    telemetry.setup("paiep-ingest")
+    with telemetry.span("ingest.run", {"paiep.scope": args.scope,
+                                       "paiep.ingest.dry_run": args.dry_run}) as sp:
+        stats = run(args.paths, scope=args.scope, tags=tags,
+                    collection_override=args.collection, force=args.force,
+                    dry_run=args.dry_run, prune=args.prune, config=cfg)
+        telemetry.set_attributes(sp, {"paiep.ingest.files": stats.files_ingested,
+                                      "paiep.ingest.skipped": stats.files_skipped,
+                                      "paiep.ingest.chunks": stats.chunks_upserted})
 
     if args.json:
         print(json.dumps(stats.as_dict(), indent=2))
