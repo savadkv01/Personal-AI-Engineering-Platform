@@ -82,6 +82,7 @@ start_data_services
 
 if [[ " ${VOLUMES[*]} " == *" db "* ]]; then
   compose --profile memory up -d --no-deps --wait postgres >/dev/null 2>&1 || fail "Postgres did not start."
+  # shellcheck disable=SC2016  # expands inside the container
   printf "ALTER USER paiep PASSWORD :'pw';\n" | compose exec -T postgres \
     sh -c 'psql -q -v ON_ERROR_STOP=1 -v pw="$POSTGRES_PASSWORD" -U paiep -d paiep'
   log "Database password set to the one in docker/.env."
