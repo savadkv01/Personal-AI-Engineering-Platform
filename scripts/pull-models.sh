@@ -5,23 +5,20 @@
 # each non-null model tier for PAIEP_PROFILE. Idempotent (ollama pull is a
 # no-op if already present) and offline-friendly after the first pull.
 #
-# Usage:  scripts/pull-models.sh [profile] [model ...]
+# Usage:  scripts/pull-models.sh [--missing] [profile] [model ...]
+#   --missing  skip installed models without contacting the registry (works offline)
 #   profile   override PAIEP_PROFILE (cpu|gpu|server); default: .env value.
 #   model...  pull exactly these tags instead of the catalog (advanced).
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DOCKER_DIR="${REPO_ROOT}/docker"
+# shellcheck source=scripts/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 MODELS_YAML="${REPO_ROOT}/config/models.yaml"
 
-log()  { printf '\033[36m[pull-models]\033[0m %s\n' "$*"; }
-fail() { printf '\033[31m[pull-models] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
-
-# --- Load environment (profile, project name) ------------------------------
-[ -f "${DOCKER_DIR}/.env" ] || fail "docker/.env not found — run scripts/bootstrap.sh first."
-# Tolerate CRLF line endings (files may be edited on Windows).
-set -a; . <(sed 's/\r$//' "${DOCKER_DIR}/.env"); set +a
+MISSING=0
+if [ "${1:-}" = "--missing" ]; then MISSING=1; shift; fi
+load_env
 PROFILE="${1:-${PAIEP_PROFILE:-cpu}}"; shift || true
 
 # --- Resolve the model list ------------------------------------------------
@@ -52,30 +49,23 @@ for raw in open(path):
             print(val)
 PY
 )
+  cr=$'\r'; MODELS=("${MODELS[@]%"${cr}"}")   # Windows Python prints CRLF
 fi
 
 [ "${#MODELS[@]}" -gt 0 ] || fail "No models resolved for profile '${PROFILE}'."
 log "Profile '${PROFILE}' → models: ${MODELS[*]}"
 
 # --- Ensure Ollama is up ---------------------------------------------------
-cd "${DOCKER_DIR}"
-if ! docker compose ps --status running ollama | grep -q ollama; then
-  log "Starting Ollama (profile: inference)..."
-  docker compose --profile inference up -d ollama
-fi
-log "Waiting for Ollama to become healthy..."
-for _ in $(seq 1 30); do
-  if docker compose exec -T ollama ollama list >/dev/null 2>&1; then break; fi
-  sleep 2
-done
-docker compose exec -T ollama ollama list >/dev/null 2>&1 || fail "Ollama not responding."
+compose --profile inference up -d --wait ollama
 
 # --- Pull each model -------------------------------------------------------
+INSTALLED="$(compose exec -T ollama ollama list | awk 'NR>1 {print $1}')"
 for m in "${MODELS[@]}"; do
+  if [ "${MISSING}" = 1 ] && grep -qxF -e "${m}" -e "${m}:latest" <<< "${INSTALLED}"; then
+    log "${m} is installed"
+    continue
+  fi
   log "Pulling ${m} ..."
-  docker compose exec -T ollama ollama pull "${m}"
+  compose exec -T ollama ollama pull "${m}"
 done
-
-log "Installed models:"
-docker compose exec -T ollama ollama list
 log "Done."

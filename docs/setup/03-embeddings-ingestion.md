@@ -72,6 +72,7 @@ make -C docker ingest ARGS="knowledge --prune"
 
 ```bash
 # vector count
+# Since v1 Qdrant is not published to the host; add docker/docker-compose.debug.yml first (M10).
 curl -s http://127.0.0.1:6333/collections/kb_docs | grep -o '"points_count":[0-9]*'
 # inspect a payload (provenance)
 curl -s -X POST http://127.0.0.1:6333/collections/kb_docs/points/scroll \

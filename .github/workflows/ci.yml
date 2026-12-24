@@ -38,6 +38,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # docker/.env is git-ignored; validate with the committed placeholders. Secrets such as
-      # WEBUI_SECRET_KEY / MCP_UI_API_KEY are required (`:?`) so the stack never runs on defaults.
+      # Secrets are empty in .env.example and required by Compose; dummy values only for parsing.
       - run: docker compose --env-file docker/.env.example -f docker/docker-compose.yml --profile "*" config -q
+        env:
+          GATEWAY_TOKEN: ci
+          POSTGRES_PASSWORD: ci
+          WEBUI_SECRET_KEY: ci
+          MCP_UI_API_KEY: ci
+
+  security:
+    name: secret scan + shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # scan the whole history
+      - run: docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.30.1 git /repo --no-banner --redact
+      - run: shellcheck -x scripts/*.sh

@@ -61,6 +61,7 @@ so models/runtimes/clients remain hot-swappable (O2/FR-002, [Phase 05 §2.2](../
   Ollama **0.6.2** + LlamaIndex + Qdrant **v1.12.6** end-to-end behind the OpenAI-compatible
   nginx gateway and returned a citation-backed answer offline. The seam contract holds.
 - Pin exact **versions + SPDX license IDs** in a licenses-of-record file at first implementation.
+  → **Done:** [release notes](../RELEASE.md#components-and-licenses).
 - Re-verify ⚠ terms (Open WebUI branding, Langfuse non-core, n8n) before enabling those components.
   Grafana/Loki/Tempo AGPL was reviewed in M9 ([ADR 0013](0013-observability-stack.md)).
 - Define **persona configs + tool policies** (Phase 07) and **memory scope/retention** (Phase 08 / M5).

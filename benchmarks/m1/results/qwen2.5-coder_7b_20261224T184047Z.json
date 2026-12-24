@@ -1,0 +1,30 @@
+{
+  "timestamp": "2026-12-24T18:40:47.584500+00:00",
+  "host": "http://127.0.0.1:11435",
+  "model": "qwen2.5-coder:7b",
+  "runs": [
+    {
+      "ttft_s": 0.24,
+      "tokens_per_s": 4.15,
+      "eval_count": 200,
+      "prompt_eval_count": 64,
+      "load_s": 0.009,
+      "prompt_eval_s": 0.216,
+      "total_s": 48.466,
+      "wall_s": 48.47
+    },
+    {
+      "ttft_s": 0.312,
+      "tokens_per_s": 4.16,
+      "eval_count": 200,
+      "prompt_eval_count": 64,
+      "load_s": 0.002,
+      "prompt_eval_s": 0.288,
+      "total_s": 48.424,
+      "wall_s": 48.429
+    }
+  ],
+  "median_ttft_s": 0.276,
+  "median_tokens_per_s": 4.16,
+  "peak_ram_mib": 5153.8
+}

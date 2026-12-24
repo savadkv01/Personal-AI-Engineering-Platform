@@ -59,7 +59,9 @@ Adopt a **local-first data protection + least-privilege tool** model:
 
 **Follow-ups**
 - Specify the **tool allow-list / policy** format with persona definitions (Phase 07).
-- Implement gateway auth token + loopback bindings in the Compose stack (Phase 10+).
-- Add log **redaction** and a secrets-handling convention to observability/config.
+- Implement gateway auth token + loopback bindings in the Compose stack (Phase 10+). → **Done** (M1, M10).
+- Add log **redaction** and a secrets-handling convention to observability/config. → **Done** (M9, M10).
 - Define the **Profile-D** LAN hardening override (token + subnet + TLS) (Phase 12).
 - Re-verify current **OWASP Top 10** and **OWASP Top 10 for LLM Applications** editions at implementation.
+  → **Done (2026-12-24):** reviewed against both 2025 editions in the
+  [M10 security review](../setup/10-hardening-release.md#security-review-2026-12-24).

@@ -5,78 +5,23 @@
 # (vector size = embedding dim, distance metric) plus the shared payload
 # indexes (scope/source/tags) that RAG (M3/M4) and memory (M5) filter on.
 #
-# Dependency-free: uses only python3 stdlib (urllib) against Qdrant's REST API
-# and a tiny catalog parser. Offline-friendly — talks only to the local Qdrant.
+# Runs in the shared Python image on the backend network: Qdrant is not published
+# to the host (M10).
 #
 # Usage:  scripts/qdrant-init.sh [--verify]
 #   --verify   after creating, run an insert + filtered-search smoke test
 #              against a throwaway collection, then delete it.
-#
-# Env overrides:
-#   QDRANT_URL        full REST base url (default: from docker/.env, else
-#                     http://127.0.0.1:6333)
-#   CATALOG           path to the index catalog (default: config/index-catalog.yaml)
-#   SKIP_COMPOSE=1    never try to `docker compose up` Qdrant (assume reachable)
 # ---------------------------------------------------------------------------
 set -euo pipefail
+# shellcheck source=scripts/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DOCKER_DIR="${REPO_ROOT}/docker"
-CATALOG="${CATALOG:-${REPO_ROOT}/config/index-catalog.yaml}"
+VERIFY=0; [ "${1:-}" = "--verify" ] && VERIFY=1
+load_env
+compose --profile vectordb up -d --wait qdrant
 
-log()  { printf '\033[36m[qdrant-init]\033[0m %s\n' "$*"; }
-warn() { printf '\033[33m[qdrant-init] WARN:\033[0m %s\n' "$*" >&2; }
-fail() { printf '\033[31m[qdrant-init] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
-
-command -v python3 >/dev/null 2>&1 || fail "python3 is required."
-[ -f "${CATALOG}" ] || fail "catalog not found: ${CATALOG}"
-
-# --- Resolve the Qdrant REST URL -------------------------------------------
-if [ -z "${QDRANT_URL:-}" ]; then
-  if [ -f "${DOCKER_DIR}/.env" ]; then
-    # Tolerate CRLF line endings (files may be edited on Windows).
-    set -a; . <(sed 's/\r$//' "${DOCKER_DIR}/.env"); set +a
-  fi
-  QDRANT_URL="http://${BIND_HOST:-127.0.0.1}:${QDRANT_HOST_PORT:-6333}"
-fi
-log "Qdrant REST: ${QDRANT_URL}"
-log "Catalog:     ${CATALOG}"
-
-# --- Small health probe (python stdlib) ------------------------------------
-health() {
-  QDRANT_URL="${QDRANT_URL}" python3 - <<'PY'
-import os, sys, urllib.request
-url = os.environ["QDRANT_URL"].rstrip("/") + "/healthz"
-try:
-    with urllib.request.urlopen(url, timeout=3) as r:
-        sys.exit(0 if r.status == 200 else 1)
-except Exception:
-    sys.exit(1)
-PY
-}
-
-# --- Ensure Qdrant is up (best effort) -------------------------------------
-if health; then
-  log "Qdrant already healthy."
-elif [ "${SKIP_COMPOSE:-0}" = "1" ]; then
-  fail "Qdrant unreachable at ${QDRANT_URL} and SKIP_COMPOSE=1."
-else
-  if command -v docker >/dev/null 2>&1 && [ -f "${DOCKER_DIR}/docker-compose.yml" ]; then
-    log "Qdrant not reachable — starting the 'vectordb' profile..."
-    ( cd "${DOCKER_DIR}" && docker compose --profile vectordb up -d qdrant )
-  else
-    warn "docker/compose not available; expecting Qdrant to come up externally."
-  fi
-  log "Waiting for Qdrant to become healthy..."
-  for _ in $(seq 1 30); do health && break; sleep 2; done
-  health || fail "Qdrant did not become healthy at ${QDRANT_URL}."
-  log "Qdrant is healthy."
-fi
-
-# --- Create collections + payload indexes from the catalog -----------------
-VERIFY="0"; [ "${1:-}" = "--verify" ] && VERIFY="1"
-
-QDRANT_URL="${QDRANT_URL}" CATALOG="${CATALOG}" VERIFY="${VERIFY}" python3 - <<'PY'
+compose --profile ingest run --rm --no-deps -T -e VERIFY="${VERIFY}" \
+  -e CATALOG=/app/config/index-catalog.yaml --entrypoint python ingest - <<'PY'
 import json, os, sys, urllib.request, urllib.error
 
 BASE = os.environ["QDRANT_URL"].rstrip("/")
@@ -192,11 +137,11 @@ if VERIFY:
     ]}
     req("PUT", f"/collections/{probe}/points?wait=true", points)
     # Filtered search: only scope=project:demo should come back.
-    st, resp = req("POST", f"/collections/{probe}/points/search", {
-        "vector": vec_b, "limit": 5, "with_payload": True,
+    st, resp = req("POST", f"/collections/{probe}/points/query", {
+        "query": vec_b, "limit": 5, "with_payload": True,
         "filter": {"must": [{"key": "scope", "match": {"value": "project:demo"}}]},
     })
-    hits = resp.get("result", [])
+    hits = (resp.get("result") or {}).get("points", [])
     ids = [h.get("id") for h in hits]
     ok = ids == [2]
     print(f"[qdrant-init] verify: filtered search scope=project:demo -> ids={ids} "
