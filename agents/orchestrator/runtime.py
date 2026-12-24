@@ -14,6 +14,7 @@ from langgraph.types import Command
 
 from agents.tools.policy import ToolPolicy, load_policy
 from agents.tools.registry import ToolRuntime
+from observability import telemetry
 
 from .checkpoint import open_checkpointer, resolve_backend
 from .config import AgentsConfig, load_agents_config
@@ -51,11 +52,13 @@ class Runtime:
               task_id: str | None = None, on_update=None) -> dict:
         task_id = task_id or str(uuid.uuid4())
         self.trace.bind(task_id)
-        self.trace("task.start", {"task": task, "scope": scope, "agent_override": agent})
         init = {"task": task, "scope": scope, "task_id": task_id, "agent_override": agent,
                 "started_t": time.time()}
-        self._drive(init, task_id, on_update)
-        return self.view(task_id)
+        with telemetry.span("agent.run", {"paiep.task.id": task_id, "paiep.scope": scope,
+                                          **telemetry.content("paiep.task", task)}) as sp:
+            self.trace("task.start", {"task": task, "scope": scope, "agent_override": agent})
+            self._drive(init, task_id, on_update)
+            return self._traced_view(sp, task_id)
 
     def resume(self, task_id: str, *, approved: bool, paths: list[str] | None = None,
                run_tests: bool = True, on_update=None) -> dict:
@@ -63,9 +66,18 @@ class Runtime:
         v = self.view(task_id)
         if v["status"] != "awaiting_approval":
             raise ValueError(f"task {task_id} is not awaiting approval (status: {v['status']})")
-        self._drive(Command(resume={"approved": approved, "paths": paths or None, "run_tests": run_tests}),
-                    task_id, on_update)
-        return self.view(task_id)
+        with telemetry.span("agent.resume", {"paiep.task.id": task_id, "paiep.scope": v["scope"],
+                                             "paiep.task.approved": approved}) as sp:
+            self._drive(Command(resume={"approved": approved, "paths": paths or None,
+                                        "run_tests": run_tests}), task_id, on_update)
+            return self._traced_view(sp, task_id)
+
+    def _traced_view(self, sp, task_id: str) -> dict:
+        v = self.view(task_id)
+        telemetry.set_attributes(sp, {"paiep.task.status": v["status"],
+                                      "paiep.task.llm_calls": v["llm_calls"],
+                                      "paiep.task.agent_steps": len(v["results"])})
+        return v
 
     def _drive(self, inp, task_id: str, on_update) -> None:
         for chunk in self.graph.stream(inp, self._config(task_id), stream_mode="updates"):

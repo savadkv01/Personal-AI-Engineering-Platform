@@ -23,6 +23,8 @@ from typing import Annotated, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from observability import telemetry
+
 from .agent import run_agent
 from .checks import assign_requested, gate_issues, requested_files
 from .contract import message, severity_at_least
@@ -127,7 +129,17 @@ def build_graph(rt, checkpointer):
                                    "step_budget": step_budget,
                                    "llm_budget": budgets.max_llm_calls - state.get("llm_calls", 0)})
         rt.trace("handoff", {"to": persona.name, "goal": step["goal"], "msg_id": req["msg_id"]})
-        result = run_agent(rt, persona, step, state, budgets.max_llm_calls - state.get("llm_calls", 0))
+        with telemetry.span(f"invoke_agent {persona.name}", {
+                "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": persona.name,
+                "paiep.agent.step": idx}) as sp:
+            result = run_agent(rt, persona, step, state, budgets.max_llm_calls - state.get("llm_calls", 0))
+            telemetry.set_attributes(sp, {
+                "paiep.agent.status": result["status"], "paiep.agent.severity": result.get("severity"),
+                "paiep.agent.llm_calls": result["llm_calls"],
+                "paiep.agent.proposals": len(result["proposals"]),
+                "paiep.agent.denied": len(result["denied"])})
+            if result["status"] == "failed":
+                telemetry.fail(sp, "agent_failed")   # the summary may be model text (privacy)
         rt.trace("agent.result", {k: v for k, v in result.items() if k not in ("proposals",)}
                  | {"proposals": [p["path"] for p in result["proposals"]]})
 

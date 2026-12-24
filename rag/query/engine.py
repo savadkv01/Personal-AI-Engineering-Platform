@@ -18,6 +18,8 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from observability import telemetry
+
 from .assembler import Citation, assemble
 from .config import QueryConfig, load_query_config
 from .generator import generate
@@ -129,7 +131,16 @@ def answer(question: str, *, scope: str | None = None, tags: list[str] | None = 
            memory=None, session_id: str | None = None, include_global: bool = False) -> Answer:
     cfg = cfg or load_query_config()
     col = collection or cfg.retrieval.collection
+    with telemetry.span("rag.answer", {"db.collection.name": col, "paiep.scope": scope}) as sp:
+        out = _answer(question, scope, tags, col, cfg, memory, session_id, include_global)
+        telemetry.set_attributes(sp, {"paiep.rag.grounded": out.grounded, "paiep.rag.chunks": out.retrieved,
+                                      "paiep.rag.memories": out.memories,
+                                      "paiep.rag.citations": len(out.citations)})
+    return out
 
+
+def _answer(question: str, scope: str | None, tags: list[str] | None, col: str, cfg: QueryConfig,
+            memory, session_id: str | None, include_global: bool) -> Answer:
     memories = recall_memories(question, scope, cfg, memory)
     candidates = retrieve(question, cfg, collection=col, scope=scope, tags=tags,
                           include_global=include_global)

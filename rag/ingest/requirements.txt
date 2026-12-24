@@ -6,4 +6,6 @@ PyYAML==6.0.2                  # config + front-matter parsing
 pypdf==5.1.0                   # PDF loader (lazy-imported)
 EbookLib==0.18                 # EPUB loader (lazy-imported)
 beautifulsoup4==4.12.3         # EPUB HTML -> text (lazy-imported)
+opentelemetry-sdk==1.46.2                      # M9 tracing (no-op unless the collector is up)
+opentelemetry-exporter-otlp-proto-http==1.46.2 # M9 OTLP/HTTP export to the local collector
 psycopg[binary]==3.2.13        # M5 memory: Postgres driver (lazy-imported; SQLite needs nothing)

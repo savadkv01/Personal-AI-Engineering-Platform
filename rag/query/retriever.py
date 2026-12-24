@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from qdrant_client import QdrantClient
 from qdrant_client import models as qm
 
+from observability import telemetry
 from rag.ingest.embedder import embed_texts
 
 from .config import QueryConfig
@@ -43,14 +44,24 @@ def retrieve(question: str, cfg: QueryConfig, *, collection: str | None = None,
     """``include_global``: a project scope also matches ``global`` docs (used by agents, M6)."""
     col = collection or cfg.retrieval.collection
     k = limit or (cfg.rerank.candidate_k if cfg.rerank.enabled else cfg.retrieval.top_k)
+    with telemetry.span("rag.retrieve", {"db.system.name": "qdrant", "db.collection.name": col,
+                                         "paiep.scope": scope, "paiep.rag.limit": k,
+                                         **telemetry.content("paiep.rag.query", question)}) as sp:
+        out = _search(question, cfg, col, k, _build_filter(scope, tags, include_global))
+        telemetry.set_attributes(sp, {"paiep.rag.hits": len(out),
+                                      "paiep.rag.top_score": out[0].score if out else None})
+    return out
 
+
+def _search(question: str, cfg: QueryConfig, col: str, k: int,
+            query_filter: qm.Filter | None) -> list[RetrievedChunk]:
     vector = embed_texts([question], cfg.embed)[0]
     client = QdrantClient(url=cfg.qdrant_url, timeout=60)
     # Universal Query API (qdrant-client/server >= 1.10); replaces deprecated `search`.
     res = client.query_points(
         collection_name=col,
         query=vector,
-        query_filter=_build_filter(scope, tags, include_global),
+        query_filter=query_filter,
         limit=k,
         score_threshold=cfg.retrieval.score_threshold,
         with_payload=True,

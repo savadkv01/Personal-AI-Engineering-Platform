@@ -1,0 +1,69 @@
+# PAIEP starter alerts (M9). Alert state shows in Grafana > Alerting; nothing is sent anywhere
+# (offline-first). Unit tests: paiep.test.yaml (`make obs-check`).
+groups:
+  - name: paiep
+    rules:
+      - alert: ServiceDown
+        # http_check reports 1 only on the status class it got; tcp_check covers Postgres.
+        expr: |
+          label_replace(max by (http_url) (httpcheck_status{http_status_class="2xx"}),
+                        "target", "$1", "http_url", "(.*)") == 0
+          or
+          label_replace(max by (tcpcheck_endpoint) (tcpcheck_status_ratio),
+                        "target", "$1", "tcpcheck_endpoint", "(.*)") == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.target }} is not answering"
+          action: "docker ps -a --filter name=paiep_ ; then docker logs <container>"
+
+      - alert: TelemetryTargetDown
+        expr: up{job!="qdrant"} == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Prometheus cannot scrape {{ $labels.job }}: dashboards may be incomplete"
+          action: "docker compose --profile observability ps ; then check that container's logs"
+
+      - alert: GatewayServerErrors
+        # 502/504 = Ollama down or timed out; 503 = GATEWAY_MAX_CONCURRENCY reached.
+        expr: sum by (code) (increase(paiep_gateway_request_duration_seconds_count{code=~"5.."}[10m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "The gateway returned HTTP {{ $labels.code }} in the last 10 minutes"
+          action: "Check Ollama health and GATEWAY_MAX_CONCURRENCY"
+
+      - alert: GatewayAuthFailures
+        expr: sum(increase(paiep_gateway_request_duration_seconds_count{code="401"}[10m])) >= 5
+        labels: { severity: warning }
+        annotations:
+          summary: "Repeated unauthorized gateway requests"
+          action: "A client has an outdated GATEWAY_TOKEN, or something is probing the port"
+
+      - alert: ModelCallFailing
+        expr: |
+          sum by (span_name) (increase(paiep_span_calls_total{
+            span_name=~"(chat|embeddings) .*", status_code="STATUS_CODE_ERROR"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.span_name }} failed in the last 15 minutes"
+          action: "Grafana > Explore > Tempo: { status = error }"
+
+      - alert: ModelCallsSlow
+        # Half of the 1800 s gateway timeout: the next longer prompt may be cut off.
+        expr: |
+          sum by (span_name) (increase(paiep_span_duration_seconds_sum{span_name=~"chat .*"}[1h]))
+            / sum by (span_name) (increase(paiep_span_duration_seconds_count{span_name=~"chat .*"}[1h]))
+            > 900
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.span_name }} averages {{ $value | humanizeDuration }} per call"
+          action: "Shorten prompts/context (config/agents.yaml) or free CPU"
+
+      - alert: DockerMemoryHigh
+        expr: sum(system_memory_utilization_ratio{state="used"}) > 0.9
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The Docker VM uses {{ $value | humanizePercentage }} of its RAM"
+          action: "Stop optional profiles (ui, observability) or raise the WSL2 memory limit"

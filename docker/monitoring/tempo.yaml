@@ -1,0 +1,24 @@
+# PAIEP trace store (M9): single binary, local blocks. Trace history is disposable.
+server:
+  http_listen_port: 3200
+  log_level: warn
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+
+compactor:
+  compaction:
+    block_retention: 336h            # 14 days
+
+storage:
+  trace:
+    backend: local
+    local: { path: /var/tempo/blocks }
+    wal: { path: /var/tempo/wal }
+
+usage_report:
+  reporting_enabled: false           # offline-first

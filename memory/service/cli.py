@@ -18,6 +18,8 @@ import sys
 import time
 from datetime import datetime, timezone
 
+from observability import telemetry
+
 from .config import load_memory_config
 from .db import Database, applied_versions, migrate_down, migrate_up
 from .models import MEMORY_TYPES, TURN_ROLES
@@ -146,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "migrate":
         return _migrate(args)
 
+    telemetry.setup("paiep-memory")
     svc = MemoryService(load_memory_config(args.config))
     try:
         return _dispatch(args, svc)

@@ -10,7 +10,8 @@ ARGS    ?=
 .DEFAULT_GOAL := help
 .PHONY: help config up down ps logs health restart clean nuke \
         build qdrant-init ingest ask eval bench test memory migrate agent agent-run \
-        mcp-up mcp-list mcp-smoke workspace ui-up ui-down ui-logs
+        mcp-up mcp-list mcp-smoke workspace ui-up ui-down ui-logs \
+        obs-up obs-down obs-logs obs-check
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -102,6 +103,26 @@ ui-down: ## Stop the M8 UI and its MCP-to-OpenAPI bridge (preserves UI data)
 
 ui-logs: ## Follow Open WebUI and PAIEP tool bridge logs (M8)
 	$(COMPOSE) --profile ui logs -f ui paiep-tools-api
+
+# --- Observability (M9) --------------------------------------------------------
+
+OBS_SERVICES = otel-collector tempo loki prometheus grafana
+
+obs-up: ## Start metrics, logs, traces + Grafana (M9). Needs GRAFANA_ADMIN_PASSWORD in .env
+	$(COMPOSE) --profile observability up -d
+
+obs-down: ## Stop the M9 stack (keeps its history; everything else keeps running)
+	$(COMPOSE) --profile observability stop $(OBS_SERVICES)
+
+obs-logs: ## Follow the M9 stack's own logs
+	$(COMPOSE) --profile observability logs -f $(OBS_SERVICES)
+
+obs-check: ## Validate the collector + Prometheus config and run the alert unit tests
+	$(COMPOSE) --profile observability run --rm --no-deps otel-collector validate --config=/etc/otelcol/config.yaml
+	$(COMPOSE) --profile observability run --rm --no-deps --entrypoint promtool prometheus \
+	  check config /etc/prometheus/prometheus.yml
+	$(COMPOSE) --profile observability run --rm --no-deps --entrypoint promtool prometheus \
+	  test rules /etc/prometheus/alerts/paiep.test.yaml
 
 test: ## Lint + offline unit tests (host; pip install -r requirements-dev.txt first)
 	cd .. && ruff check . && pytest

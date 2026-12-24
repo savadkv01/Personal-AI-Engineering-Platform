@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import urllib.request
 
+from observability import telemetry
+
 from .config import DEFAULT_NO_ANSWER, GenerationConfig
 
 
@@ -37,13 +39,30 @@ def generate(question: str, context: str, gen: GenerationConfig,
         f"QUESTION: {question}\n\n"
         "Answer grounded in the context above, with [n] citations."
     )
+    messages = [
+        {"role": "system", "content": build_system_prompt(no_answer_message)},
+        *(history or []),
+        {"role": "user", "content": user},
+    ]
+    with telemetry.span(f"chat {gen.model}", {
+            "gen_ai.operation.name": "chat", "gen_ai.provider.name": "ollama",
+            "gen_ai.request.model": gen.model, "gen_ai.request.temperature": gen.temperature,
+            "gen_ai.request.max_tokens": gen.max_tokens,
+            **telemetry.content("gen_ai.input", json.dumps(messages))}, kind=telemetry.SpanKind.CLIENT) as sp:
+        data = _chat(messages, gen)
+        telemetry.set_attributes(sp, {"gen_ai.usage.input_tokens": data.get("prompt_eval_count"),
+                                      "gen_ai.usage.output_tokens": data.get("eval_count")})
+        msg = (data.get("message") or {}).get("content")
+        if not msg:
+            raise GenerationError(f"empty chat response (done_reason={data.get('done_reason')})")
+        telemetry.set_attributes(sp, telemetry.content("gen_ai.output", msg))
+    return msg.strip()
+
+
+def _chat(messages: list[dict], gen: GenerationConfig) -> dict:
     body = json.dumps({
         "model": gen.model,
-        "messages": [
-            {"role": "system", "content": build_system_prompt(no_answer_message)},
-            *(history or []),
-            {"role": "user", "content": user},
-        ],
+        "messages": messages,
         "stream": False,
         "options": {
             "temperature": gen.temperature,
@@ -57,11 +76,6 @@ def generate(question: str, context: str, gen: GenerationConfig,
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=gen.request_timeout) as resp:
-            data = json.loads(resp.read().decode())
+            return json.loads(resp.read().decode())
     except Exception as exc:  # noqa: BLE001
         raise GenerationError(f"chat request failed ({url}): {exc}") from exc
-
-    msg = (data.get("message") or {}).get("content")
-    if not msg:
-        raise GenerationError(f"empty chat response: {data}")
-    return msg.strip()

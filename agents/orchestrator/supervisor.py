@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from observability import telemetry
+
 _WORD = re.compile(r"[a-z0-9/+.-]+")
 
 
@@ -55,6 +57,15 @@ def plan_schema(names: list[str], max_steps: int) -> dict:
 
 def plan_task(rt, task: str, scope: str) -> dict:
     """Return {steps, method, clarify, llm_calls}. Never raises."""
+    with telemetry.span("invoke_agent supervisor", {
+            "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "supervisor"}) as sp:
+        out = _plan_task(rt, task, scope)
+        telemetry.set_attributes(sp, {"paiep.plan.method": out["method"],
+                                      "paiep.plan.agents": [s["agent"] for s in out["steps"]]})
+    return out
+
+
+def _plan_task(rt, task: str, scope: str) -> dict:
     cfg, personas = rt.cfg, rt.personas
     names = [p.name for p in specialists(personas)]
     if cfg.planner != "llm":

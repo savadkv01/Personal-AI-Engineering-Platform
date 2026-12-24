@@ -23,8 +23,8 @@ Adopt the following **reference stack** (all local, offline-capable, permissivel
 | Vector DB | **Qdrant** | pgvector (consolidate); Chroma (spike) |
 | Memory | **PostgreSQL** (state/structured) + **Qdrant** (semantic) | SQLite (Profile A) |
 | Workflow orchestration | **None now** (LangGraph handles agent flows) | Prefect (scheduled jobs) |
-| Monitoring | **Langfuse** (LLM tracing) + optional Prometheus/Grafana | — |
-| Logging | **Structured JSON stdout → OpenTelemetry** | Loki |
+| Monitoring | ~~Langfuse~~ → **Tempo + Prometheus + Grafana**, optional ([ADR 0013](0013-observability-stack.md)) | Langfuse (Profile C/D) |
+| Logging | **Structured JSON → OpenTelemetry → Loki** ([ADR 0013](0013-observability-stack.md)) | — |
 | Security | **[ADR 0006](0006-security-model.md) model** (`.env`/secrets, gateway token, loopback, tool sandbox) | Vault (future) |
 | UI | **Open WebUI** (optional; VS Code is primary) | AnythingLLM |
 | VS Code | **Continue** + **Cline**, bridged via **MCP** | Roo Code |
@@ -61,6 +61,7 @@ so models/runtimes/clients remain hot-swappable (O2/FR-002, [Phase 05 §2.2](../
   Ollama **0.6.2** + LlamaIndex + Qdrant **v1.12.6** end-to-end behind the OpenAI-compatible
   nginx gateway and returned a citation-backed answer offline. The seam contract holds.
 - Pin exact **versions + SPDX license IDs** in a licenses-of-record file at first implementation.
-- Re-verify ⚠ terms (Open WebUI branding, Grafana/Loki AGPL, Langfuse non-core, n8n) before enabling those components.
+- Re-verify ⚠ terms (Open WebUI branding, Langfuse non-core, n8n) before enabling those components.
+  Grafana/Loki/Tempo AGPL was reviewed in M9 ([ADR 0013](0013-observability-stack.md)).
 - Define **persona configs + tool policies** (Phase 07) and **memory scope/retention** (Phase 08 / M5).
 - Add the **vLLM / Profile-D** Compose overrides ([ADR 0005](0005-container-topology.md), [ADR 0100](0100-gpu-and-reuse-strategy.md)).

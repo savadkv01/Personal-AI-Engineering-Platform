@@ -31,6 +31,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 
 from agents.tools.policy import Decision, ToolPolicy, glob_match
+from observability import telemetry
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO_ROOT / "config" / "mcp.yaml"
@@ -222,6 +223,8 @@ class Audit:
               "outcome": outcome, "ms": ms}
         if detail:
             ev["detail"] = detail[:300]
+        if tid := telemetry.trace_id():
+            ev["trace_id"] = tid
         self.events.append(ev)
         if self.dir:
             try:

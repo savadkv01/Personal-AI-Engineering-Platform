@@ -29,4 +29,4 @@ conflicts, and aggregate results.
 Correct routing, bounded latency, coherent cited result; no guardrail bypass.
 
 ## Stack mapping
-LangGraph (supervisor graph, state, HITL) + memory (Postgres + Qdrant); traced in Langfuse.
+LangGraph (supervisor graph, state, HITL) + memory (Postgres + Qdrant); traced with OpenTelemetry (M9).

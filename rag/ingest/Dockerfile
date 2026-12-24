@@ -34,6 +34,7 @@ COPY rag /app/rag
 COPY memory /app/memory
 COPY agents /app/agents
 COPY integration /app/integration
+COPY observability /app/observability
 COPY scripts/ingest.py /app/scripts/ingest.py
 COPY scripts/rag-query.py /app/scripts/rag-query.py
 COPY scripts/memory-cli.py /app/scripts/memory-cli.py

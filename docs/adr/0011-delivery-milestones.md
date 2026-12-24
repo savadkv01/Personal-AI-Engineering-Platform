@@ -37,7 +37,7 @@ Adopt an **eleven-milestone (M0–M10)** delivery sequence that maps **1:1** to 
 7. **M6** Agent ecosystem — LangGraph orchestrator + CrewAI personas, guardrails.
 8. **M7** VS Code integration — Continue + Cline, MCP servers, template/cookiecutter. *(anchor)*
 9. **M8** User interface — local web UI (Open WebUI) wired to runtime/RAG/memory/agents.
-10. **M9** Observability — Langfuse traces + optional Prometheus/Grafana/Loki, dashboards, alerts.
+10. **M9** Observability — traces, metrics, logs, dashboards, alerts (Tempo instead of Langfuse: [ADR 0013](0013-observability-stack.md)).
 11. **M10** Hardening & release — security, resource limits, backups, one-command bring-up, v1 release.
 
 Rules that bind every milestone: **loopback-only + offline** ([ADR 0005](0005-container-topology.md)),

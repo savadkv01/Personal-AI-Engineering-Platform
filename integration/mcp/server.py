@@ -18,6 +18,8 @@ import sys
 
 from mcp.server.mcpserver import MCPServer
 
+from observability import telemetry
+
 from .common import SERVER_NAMES, Ctx, build_ctx
 
 MODULES = {"fs": "fs", "git": "git", "rag": "rag", "memory": "memory", "paiep-tools": "tools"}
@@ -59,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     ctx = build_ctx()
     names = list(SERVER_NAMES) if "all" in args.servers else list(dict.fromkeys(args.servers))
     server = build_server(names, ctx)
+    if not args.list:
+        telemetry.setup("paiep-mcp")     # the MCP SDK emits a span per tools/call
     try:
         if args.list:
             tools = asyncio.run(server.list_tools())

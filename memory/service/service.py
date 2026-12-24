@@ -21,6 +21,8 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
+from observability import telemetry
+
 from .config import MemoryConfig, load_memory_config
 from .db import Database, migrate_up
 from .models import (
@@ -99,8 +101,14 @@ class MemoryService:
                            "options": {"temperature": 0.1, "num_predict": c.summary_max_tokens}}).encode()
         req = urllib.request.Request(c.chat_base_url + "/api/chat", data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=600) as resp:
-            return (json.loads(resp.read().decode()).get("message") or {}).get("content", "").strip()
+        with telemetry.span(f"chat {c.chat_model}", {
+                "gen_ai.operation.name": "chat", "gen_ai.provider.name": "ollama",
+                "gen_ai.request.model": c.chat_model}, kind=telemetry.SpanKind.CLIENT) as sp:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                data = json.loads(resp.read().decode())
+            telemetry.set_attributes(sp, {"gen_ai.usage.input_tokens": data.get("prompt_eval_count"),
+                                          "gen_ai.usage.output_tokens": data.get("eval_count")})
+        return (data.get("message") or {}).get("content", "").strip()
 
     def _ensure(self, index: VectorIndex, dim: int) -> None:
         if id(index) not in self._checked:
@@ -305,6 +313,14 @@ class MemoryService:
     def recall(self, query: str, *, scope: str | None = None, top_k: int | None = None,
                threshold: float | None = None, include_global: bool | None = None,
                types: list[str] | None = None, reinforce: bool = False) -> list[Recalled]:
+        with telemetry.span("memory.recall", {"paiep.scope": scope,
+                                              **telemetry.content("paiep.memory.query", query)}) as sp:
+            out = self._recall(query, scope, top_k, threshold, include_global, types, reinforce)
+            sp.set_attribute("paiep.memory.hits", len(out))
+        return out
+
+    def _recall(self, query: str, scope: str | None, top_k: int | None, threshold: float | None,
+                include_global: bool | None, types: list[str] | None, reinforce: bool) -> list[Recalled]:
         k = top_k or self.cfg.recall.top_k
         thr = self.cfg.recall.score_threshold if threshold is None else threshold
         vec = self._embed([query])[0]

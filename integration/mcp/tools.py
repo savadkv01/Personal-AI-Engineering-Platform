@@ -21,6 +21,8 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
+from observability import telemetry
+
 from .common import REPO_ROOT, Ctx, Denied, truncate
 
 AGENT_CLI = REPO_ROOT / "scripts" / "agent-cli.py"
@@ -31,7 +33,8 @@ DIFF_LIMIT = 6000
 
 def _cli_runner(argv: list[str], timeout: int) -> tuple[int, str, str]:
     res = subprocess.run([sys.executable, str(AGENT_CLI), "--json", *argv], capture_output=True,
-                         text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
+                         text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False,
+                         env=telemetry.child_env())
     return res.returncode, res.stdout, res.stderr
 
 
@@ -40,7 +43,8 @@ def _cli_spawn(argv: list[str], log_path: Path) -> subprocess.Popen:
     # The child inherits its own copy of the handle; close ours so each run leaks nothing.
     with open(log_path, "a", encoding="utf-8") as fh:
         return subprocess.Popen([sys.executable, str(AGENT_CLI), "--json", *argv], stdout=fh,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                env=telemetry.child_env())
 
 
 class TaskRegistry:
