@@ -77,6 +77,7 @@ Personal-AI-Engineering-Platform/
 ├── docs/
 │   ├── phases/           # Full documentation per phase
 │   ├── adr/              # Architecture Decision Records
+│   ├── enterprise/       # Organisation-scale design (separate scenario, not a PAIEP phase)
 │   └── setup/            # Environment & tuning notes
 ├── architecture/         # Diagrams and architecture artifacts
 ├── implementation/       # Milestone specs, validation, rollback plans (M0..M10)
@@ -176,6 +177,9 @@ reversible milestones (M0–M10) with per-milestone specs in
 | [M10 — Hardening & release](implementation/M10-hardening-release.md) | ✅ Complete (2026-12-24) — **v1.0.0** — [setup](docs/setup/10-hardening-release.md) · [release notes](docs/RELEASE.md) |
 
 Phases 11–12 do not start automatically.
+
+**Related scenario:** [Private AI platform for a 200-user organisation](docs/enterprise/private-ai-platform-200-users.md)
+— a separate solution design on Azure UAE North or owned servers.
 
 ### Quick start
 
