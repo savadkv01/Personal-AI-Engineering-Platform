@@ -68,4 +68,20 @@ for m in "${MODELS[@]}"; do
   log "Pulling ${m} ..."
   compose exec -T ollama ollama pull "${m}"
 done
+
+# --- Tool calling for Qwen2.5-Coder ----------------------------------------
+# These models answer tool requests with bare JSON, without the <tool_call> tags their template
+# asks for. Ollama 0.6 accepted that; current versions return it as text and no tool runs. Our
+# template asks for bare JSON, and tells the model to answer from a tool result instead of copying
+# it or searching again. Same weights and name. Undo: `ollama pull <model>`.
+TEMPLATE_FILE="${REPO_ROOT}/config/ollama/qwen2.5-coder.template"
+for m in "${MODELS[@]}"; do
+  case "${m}" in *-base*) continue ;; qwen2.5-coder:*) ;; *) continue ;; esac
+  current="$(compose exec -T ollama ollama show "${m}" --template)"
+  [ "${current//$'\r'/}" != "$(cat "${TEMPLATE_FILE}")" ] || continue
+  # shellcheck disable=SC2016  # $1 expands inside the container
+  { printf 'FROM %s\nTEMPLATE """' "${m}"; cat "${TEMPLATE_FILE}"; printf '"""\n'; } |
+    compose exec -T ollama sh -c 'cat > /tmp/Modelfile && ollama create "$1" -f /tmp/Modelfile 2>&1 | tail -1' sh "${m}"
+  log "Applied the tool-calling template to ${m}"
+done
 log "Done."

@@ -11,7 +11,7 @@ ARGS    ?=
 .PHONY: help config up down ps logs health restart clean nuke \
         build qdrant-init ingest ask eval bench test memory migrate agent agent-run \
         mcp-up mcp-list mcp-smoke workspace ui-up ui-down ui-logs \
-        obs-up obs-down obs-logs obs-check bootstrap backup restore scan
+        obs-up obs-down obs-logs obs-check bootstrap backup restore scan tool-check
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -26,6 +26,9 @@ backup: ## Back up database, vectors, memory and UI data. ARGS="--models --dest 
 restore: ## DESTRUCTIVE: restore a backup. DIR=<backup dir> [ARGS="--yes --only db,vectors"]
 	@if [ -z "$(DIR)" ]; then echo 'Usage: make restore DIR=<backup directory> [ARGS=...]'; exit 1; fi
 	../scripts/restore.sh "$(DIR)" $(ARGS)
+
+tool-check: ## Check that model tool calls work through the gateway (Open WebUI, Continue). Minutes on CPU
+	$(COMPOSE) --profile agents run --rm -T --no-deps --entrypoint python agents - < ../scripts/tool-call-check.py
 
 scan: ## Scan all images for fixable critical CVEs (downloads the Trivy database)
 	@for i in $$($(COMPOSE) --profile "*" config --images | sort -u); do echo "== $$i"; \

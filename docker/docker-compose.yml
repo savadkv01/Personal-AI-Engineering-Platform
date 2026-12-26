@@ -150,6 +150,10 @@ services:
     environment:
       - OLLAMA_HOST=0.0.0.0:11434
       - HOME=/home/ollama
+      # Prompt cache kept in RAM besides the loaded model (MiB). The default of 8192 could exceed
+      # mem_limit after many long, different prompts.
+      - LLAMA_ARG_CACHE_RAM=${OLLAMA_PROMPT_CACHE_MB:-1024}
+      - OLLAMA_NO_CLOUD=1 # offline-first: no remote models or web search
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-30m}
       # Default context window for requests that cannot set num_ctx (OpenAI-compatible
       # /v1 via the gateway, used by agents). Matches RAG's num_ctx -> no model reloads.

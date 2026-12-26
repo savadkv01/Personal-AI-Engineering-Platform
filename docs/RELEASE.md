@@ -10,6 +10,7 @@ version means that data needs manual steps.
    [the security review](setup/10-hardening-release.md#accepted-risks)
 3. `scripts/backup.sh`, then restore it into a drill project
 4. `scripts/bootstrap.sh --ui --observability`, then `python scripts/mcp-smoke.py --write`
+   and `make -C docker tool-check` (always after changing the Ollama version or a chat model)
 5. Update `VERSION` and this file, merge, and tag the merge commit:
    `git tag -a v1.0.0 -m "PAIEP v1.0.0" && git push origin v1.0.0`
 
@@ -25,7 +26,7 @@ Then reload the MCP servers in your editors. **To go back:** check out the previ
 `scripts/bootstrap.sh`, and restore the backup. A newer Qdrant or Open WebUI may already have converted
 its data, so do not skip the restore.
 
-## v1.0.0 (2026-12-24)
+## v1.0.0 (2026-12-26)
 
 First complete release: milestones M0–M10.
 
@@ -57,6 +58,13 @@ docker compose --profile memory run --rm memory check --repair
 ```
 
 Ingest anything that came from outside `knowledge/` again.
+
+### Tool calling with Qwen2.5-Coder
+
+`qwen2.5-coder` answers tool requests with bare JSON instead of the tagged format in its own template.
+Ollama 0.6 accepted that; 0.40 shows the JSON as text and the tool never runs. `bootstrap.sh` therefore
+gives the model [another prompt template](../config/ollama/qwen2.5-coder.template) (same weights, same
+name). After a manual `ollama pull qwen2.5-coder:7b`, run `scripts/pull-models.sh --missing` to restore it.
 
 ### Known limits
 

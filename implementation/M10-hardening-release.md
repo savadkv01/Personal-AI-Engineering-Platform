@@ -4,7 +4,7 @@
 > [Phase 05 §5](../docs/phases/05-enterprise-architecture.md), [ADR 0006](../docs/adr/0006-security-model.md) ·
 > **Prompt:** [`.github/prompts/implementation/M10-hardening-release.prompt.md`](../.github/prompts/implementation/M10-hardening-release.prompt.md) ·
 > **Roadmap:** [`docs/phases/10-implementation-roadmap.md`](../docs/phases/10-implementation-roadmap.md) ·
-> **Status:** ✅ Complete — validated 2026-12-24 (v1.0.0; tag pending) · **Author role:** Security Architect + DevOps/MLOps
+> **Status:** ✅ Complete — validated 2026-12-24, released as v1.0.0 on 2026-12-26 · **Author role:** Security Architect + DevOps/MLOps
 
 ---
 
@@ -110,7 +110,7 @@ Harden the platform and package a reproducible, documented **v1** local release
 | M5 | `memory check` | Consistent |
 | M6 | Agent task, approved | Reviewed, applied to the workspace |
 | M7 | `mcp-smoke.py --write` | All five servers pass |
-| M8 | Open WebUI 0.13.4 → 0.14.3 | Healthy, tool server connected, existing data migrated. Sign-in and chat not repeated by hand |
+| M8 | Open WebUI 0.13.4 → 0.14.3 | Healthy, tool server connected, existing data migrated. Sign-in, chat and a knowledge base question confirmed by the user on 2026-12-26 |
 | M9 | Profile up | Healthy, traces recorded |
 
 **Problems the drills found, now fixed**
@@ -119,6 +119,10 @@ Harden the platform and package a reproducible, documented **v1** local release
   versions first and service health last.
 - Shell scripts were stored without the executable bit, which breaks them on Linux.
 - Model names read through Windows Python ended in a carriage return, so installed models were pulled again.
+
+- *Found by the user on 2026-12-26, after the merge:* the Ollama upgrade broke tool calls in Open WebUI
+  (shown as JSON text). The regression run had only covered PAIEP's own agents, which use another format.
+  Fixed with a prompt template; [`tool-call-check.py`](../scripts/tool-call-check.py) now covers it.
 
 **Decided differently from the plan:** the `shell` and `container` agent tools stay disabled in v1
 ([ADR 0014](../docs/adr/0014-v1-release-baseline.md)).
